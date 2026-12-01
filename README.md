@@ -12,15 +12,16 @@ Configs stay on your device, so you can edit them in your IDE, keep them in Git,
 
 ## Install
 
-1. Clone or download this repository.
-2. Open `chrome://extensions`.
-3. Enable **Developer mode**.
-4. Click **Load unpacked** and select the extension directory.
-5. Open the extension settings and select a folder with your mock configs.
-6. Click **Sync from folder**.
-7. Open the popup on your site and click **Grant access**, or manage sites in Settings → **Site access**.
-8. Enable the configs and rules you need in the popup, then reload those sites.
-9. Subsequent config changes apply to permitted open pages after sync; no reload is required.
+1. Download `chrome-request-mocker-<version>.zip` from [Releases](https://github.com/KriXPello/chrome-request-mocker/releases/latest).
+2. Extract it into a permanent directory.
+3. Open `chrome://extensions`.
+4. Enable **Developer mode**.
+5. Click **Load unpacked** and select the extracted directory containing `manifest.json`.
+6. Open the extension settings and select a folder with your mock configs.
+7. Click **Sync from folder**.
+8. Open the popup on your site and click **Grant access**, or manage sites in Settings → **Site access**.
+9. Enable the configs and rules you need in the popup, then reload those sites.
+10. Subsequent config changes apply to permitted open pages after sync; no reload is required.
 
 ## Features
 
@@ -244,3 +245,4 @@ The extension icon badge shows the number of enabled, complete configs currently
 - [Breaking changes history](docs/breaking-changes.md)
 - [Limitations and troubleshooting](docs/limitations.md)
 - [Project structure](docs/project-structure.md)
+- [Development and releases](docs/development.md)

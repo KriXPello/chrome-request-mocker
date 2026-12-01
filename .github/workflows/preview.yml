@@ -1,0 +1,52 @@
+name: Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      PREVIEW_ID: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Set preview display version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const filename = "dist/manifest.json";
+          const manifest = JSON.parse(readFileSync(filename, "utf8"));
+          manifest.version_name = `${manifest.version}-preview.${process.env.PREVIEW_ID}`;
+          writeFileSync(filename, `${JSON.stringify(manifest, null, 2)}\n`);
+          NODE
+      - name: Package extension
+        working-directory: dist
+        run: zip -r "$RUNNER_TEMP/chrome-request-mocker-preview-$PREVIEW_ID.zip" .
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "preview-$PREVIEW_ID" \
+            "$RUNNER_TEMP/chrome-request-mocker-preview-$PREVIEW_ID.zip" \
+            --target "$GITHUB_SHA" \
+            --title "Preview $GITHUB_REF_NAME ($PREVIEW_ID)" \
+            --notes "Branch: $GITHUB_REF_NAME | Commit: $GITHUB_SHA" \
+            --prerelease \
+            --latest=false
