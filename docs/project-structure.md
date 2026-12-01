@@ -52,13 +52,16 @@ src/
     bridge.ts               Isolated-world bridge to page scripts
     interceptor-main.ts     Main-world fetch/XHR interception and request matching
   config/
-    normalize-config.ts     Config validation and normalization
-    inputs.ts               Input declarations, defaults and value readiness
+    normalize-config.ts     Config normalization and checks between fields
+    config-schema.ts        Zod schemas for imported config structures
+    input-schema.ts         Zod validation and normalization of input declarations
+    schema.ts               Zod setup, parsing and error paths
+    http.ts                 Shared HTTP text validation
+    inputs.ts               Input defaults, value validation and readiness
     templates.ts            Template parsing and substitution
     url-pattern.ts          URL pattern parsing, captures and compilation
     runtime-rule.ts         Rule preparation with saved inputs and deferred templates
     datetime.ts             Date/time input values and formatting
-    validation.ts           Unknown-value object narrowing
   sync/
     sync-from-directory.ts  Directory access, JSON reading and config import
   storage/
@@ -95,7 +98,6 @@ src/
 
 `public/manifest.json` defines extension entry points relative to the output root. `public/icons/` contains the extension icons.
 
-The response viewer imports CodeMirror 5 and its JSON mode, folding addons and styles from the pinned `codemirror` npm dependency. Rspack bundles them into the viewer's JavaScript and CSS; no runtime network access is needed. `@types/codemirror` supplies the editor types. The package's MIT license is copied to `dist/licenses/codemirror.txt`.
 
 ## Data flow
 

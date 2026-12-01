@@ -115,7 +115,8 @@ export default defineConfig([
       new rspack.CopyRspackPlugin({
         patterns: [
           { from: "public", to: ".", info: { minimized: true } },
-          { from: "node_modules/codemirror/LICENSE", to: "licenses/codemirror.txt" }
+          { from: "node_modules/codemirror/LICENSE", to: "licenses/codemirror.txt" },
+          { from: "node_modules/zod/LICENSE", to: "licenses/zod.txt" }
         ]
       })
     ]

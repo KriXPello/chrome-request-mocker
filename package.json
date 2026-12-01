@@ -14,7 +14,8 @@
     "typecheck": "tsc --project tsconfig.json && tsc --project tsconfig.node.json"
   },
   "dependencies": {
-    "codemirror": "5.65.21"
+    "codemirror": "5.65.21",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@rspack/cli": "2.3.5",

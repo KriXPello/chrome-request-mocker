@@ -1,3 +1,4 @@
+import { isValidHttpText } from "../config/http";
 import type {
   BridgeMessage,
   Conditions,
@@ -282,10 +283,7 @@ interface XhrMetadata {
       if (queryMatches(resolvedRule.query, requestUrl)) {
         const response = routedResponse(resolvedRule, requestUrl, params);
         if (response) {
-          const headersValid = Object.values(response.headers).every((value) => [...value].every((char) => {
-            const code = char.charCodeAt(0);
-            return code === 9 || (code >= 32 && code <= 126) || (code >= 128 && code <= 255);
-          }));
+          const headersValid = Object.values(response.headers).every(isValidHttpText);
           if (!headersValid) {
             console.warn(`[Chrome Request Mocker] Skipping ${rule.configId}/${rule.id}: invalid resolved HTTP header value.`);
             continue;
