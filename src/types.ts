@@ -1,0 +1,107 @@
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type DatetimeFormat = "iso" | "timestamp-ms" | "timestamp-s";
+export type RelativeDatetimeValue = { offsetSeconds: number; value: string };
+export type InputValue = string | number | boolean | RelativeDatetimeValue;
+export type InputValues = Partial<Record<string, InputValue>>;
+export type ReadyInputValues = Record<string, InputValue>;
+export type InputType = "string" | "number" | "boolean" | "datetime" | "relative-datetime";
+export interface InputDescriptor {
+  name: string;
+  description?: string;
+  type: InputType;
+  masked: boolean;
+  format?: DatetimeFormat;
+  default?: string | number | boolean;
+}
+export type InputDescriptors = Record<string, InputDescriptor>;
+export type TemplateNamespace = Record<string, unknown>;
+export type TemplatePart = { literal: string } | { id: string };
+export type Delay = number | { min: number; max: number };
+export type Conditions = Record<string, string[]>[];
+export interface MockResponse {
+  id?: string;
+  name?: string;
+  body: JsonValue;
+  headers: Record<string, string>;
+  status: number;
+  statusText: string;
+  delay?: Delay;
+}
+export interface ResponseVariant extends MockResponse { id: string }
+export interface Route { query?: Conditions; params?: Conditions; responseId: string }
+interface RuleBase {
+  id: string;
+  name?: string;
+  pattern: string;
+  methods?: string[];
+  delay: Delay;
+  query?: Conditions;
+  queryMap?: Record<string, string>;
+  routes?: Route[];
+}
+export type Rule = RuleBase & (
+  | { response: MockResponse; responses?: never }
+  | { responses: ResponseVariant[]; response?: never }
+);
+export interface Config {
+  id: string;
+  name?: string;
+  inputs?: InputDescriptors;
+  rules: Rule[];
+}
+export interface ImportedConfig extends Config {
+  formatVersion: number;
+  sourceFile: string;
+  fileLastModified: number;
+  importedAt: number;
+}
+export type StoredRule = Rule & { enabled: boolean; selectedResponseId?: string | null };
+export interface StoredConfig extends ImportedConfig {
+  enabled: boolean;
+  displayOrder?: number;
+  rules: StoredRule[];
+}
+export interface SyncMeta {
+  key: "sync";
+  lastSyncAt: number;
+  folderName: string;
+  configCount: number;
+  ruleCount: number;
+}
+export interface LoggingSettings {
+  mode: "off" | "short" | "detailed";
+  includeResponse: boolean;
+}
+export interface ValueTemplate {
+  path: (string | number)[];
+  parts: TemplatePart[];
+  query: boolean;
+  header: boolean;
+  exactTyped: boolean;
+}
+export type ResolvedRule = Rule & {
+  matcherSource: string;
+  patternParams: string[];
+  valueTemplates?: ValueTemplate[];
+}
+export type RuntimeRule = ResolvedRule & {
+  responseFormatVersion: number;
+  configId: string;
+  ruleId: string;
+}
+export interface RuntimeConfig { rules: RuntimeRule[]; logging: LoggingSettings }
+export type RuntimeConfigResult = {
+  ok: true;
+  config: RuntimeConfig;
+  activeConfigCount: number;
+  activeRuleCount: number;
+  lastSyncAt: number | null;
+} | { ok: false; code: string; error: string };
+export type ConfigPayload = { ok: true; config: RuntimeConfig } | { ok: false; error: string };
+export interface UpdateResult { ok: boolean; error?: string }
+export interface RuntimeUpdateMessage { type: "RUNTIME_CONFIG_UPDATE"; revision: number }
+export type BackgroundMessage = { type: "GET_RUNTIME_CONFIG" | "RUNTIME_CONFIG_UPDATED" | "SITE_ACCESS_UPDATED" };
+export type BridgeMessage =
+  | { source: string; type: "CONFIG"; payload: ConfigPayload; revision: number }
+  | { source: string; type: "GET_INTERCEPTION_STATUS"; requestId: string }
+  | { source: string; type: "INTERCEPTION_STATUS"; requestId: string; installed: boolean };

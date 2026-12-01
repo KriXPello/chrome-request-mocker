@@ -1,30 +1,38 @@
-import { getConfigsAndSyncMeta } from "../../storage/db.js";
-import { createMethodIndicator } from "../controls/method-indicator.js";
-import { createRoutingDetails } from "../controls/rule-details.js";
-import { initializeSidebarResize } from "./sidebar-resize.js";
+import { getConfigsAndSyncMeta } from "../../storage/db";
+import type { MockResponse, StoredConfig, StoredRule } from "../../types";
+import { createMethodIndicator } from "../controls/method-indicator";
+import { createRoutingDetails } from "../controls/rule-details";
+import type { CodeMirrorEditor } from "./codemirror";
+import { initializeSidebarResize } from "./sidebar-resize";
 
-const search = document.querySelector("#search");
-const navigation = document.querySelector("#navigation");
-const status = document.querySelector("#status");
-const reloadButton = document.querySelector("#reload");
-const responseView = document.querySelector("#response-view");
-const emptyState = document.querySelector("#empty-state");
-const responseSelect = document.querySelector("#response-select");
-const copyButton = document.querySelector("#copy");
-const headersButton = document.querySelector("#toggle-headers");
-const responseHeaders = document.querySelector("#response-headers");
-const routingDetails = document.querySelector("#routing-details");
-const openConfigs = new Set();
-let configs = [];
+interface SelectedResponse {
+  config: StoredConfig;
+  rule: StoredRule;
+  response: MockResponse;
+}
+
+const search = document.querySelector<HTMLInputElement>("#search")!;
+const navigation = document.querySelector("#navigation")!;
+const status = document.querySelector<HTMLElement>("#status")!;
+const reloadButton = document.querySelector<HTMLButtonElement>("#reload")!;
+const responseView = document.querySelector<HTMLElement>("#response-view")!;
+const emptyState = document.querySelector<HTMLElement>("#empty-state")!;
+const responseSelect = document.querySelector<HTMLSelectElement>("#response-select")!;
+const copyButton = document.querySelector("#copy")!;
+const headersButton = document.querySelector("#toggle-headers")!;
+const responseHeaders = document.querySelector<HTMLElement>("#response-headers")!;
+const routingDetails = document.querySelector<HTMLElement>("#routing-details")!;
+const openConfigs = new Set<string>();
+let configs: StoredConfig[] = [];
 let selection = readSelection();
-let current = null;
-let editor = null;
-let displayedRule = null;
+let current: SelectedResponse | null = null;
+let editor: CodeMirrorEditor | null = null;
+let displayedRule: StoredRule | null = null;
 
 initializeSidebarResize({
-  layout: document.querySelector(".viewer-layout"),
-  sidebar: document.querySelector("#rule-sidebar"),
-  handle: document.querySelector("#sidebar-resize"),
+  layout: document.querySelector<HTMLElement>(".viewer-layout")!,
+  sidebar: document.querySelector<HTMLElement>("#rule-sidebar")!,
+  handle: document.querySelector<HTMLElement>("#sidebar-resize")!,
   onResize: () => {
     if (editor) editor.refresh();
   }
@@ -35,7 +43,7 @@ reloadButton.addEventListener("click", loadSnapshot);
 headersButton.addEventListener("click", () => {
   responseHeaders.hidden = !responseHeaders.hidden;
   headersButton.setAttribute("aria-expanded", String(!responseHeaders.hidden));
-  editor.refresh();
+  editor!.refresh();
 });
 responseSelect.addEventListener("change", () => {
   selectResponse(responseSelect.value);
@@ -44,19 +52,21 @@ window.addEventListener("hashchange", () => {
   selection = readSelection();
   showSelection();
 });
-document.querySelector("#fold-all").addEventListener("click", () => {
-  editor.operation(() => {
-    for (let line = 0; line < editor.lineCount(); line++) editor.foldCode({ line, ch: 0 }, null, "fold");
+document.querySelector("#fold-all")!.addEventListener("click", () => {
+  const activeEditor = editor!;
+  activeEditor.operation(() => {
+    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, null, "fold");
   });
 });
-document.querySelector("#unfold-all").addEventListener("click", () => {
-  editor.operation(() => {
-    for (let line = 0; line < editor.lineCount(); line++) editor.foldCode({ line, ch: 0 }, null, "unfold");
+document.querySelector("#unfold-all")!.addEventListener("click", () => {
+  const activeEditor = editor!;
+  activeEditor.operation(() => {
+    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, null, "unfold");
   });
 });
 copyButton.addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(editor.getValue());
+    await navigator.clipboard.writeText(editor!.getValue());
     showStatus("Body copied.");
   } catch (error) {
     showStatus(`Copy failed: ${messageOf(error)}`);
@@ -72,7 +82,7 @@ async function loadSnapshot() {
     configs = snapshot.configs;
     let lastSync = "Never";
     if (snapshot.meta?.lastSyncAt) lastSync = new Date(snapshot.meta.lastSyncAt).toLocaleString();
-    document.querySelector("#last-sync").textContent = lastSync;
+    document.querySelector("#last-sync")!.textContent = lastSync;
     status.hidden = true;
     showSelection();
   } catch (error) {
@@ -88,7 +98,7 @@ function readSelection() {
   return { configId: params.get("config"), ruleId: params.get("rule"), responseId: params.get("response") };
 }
 
-function resolveSelection() {
+function resolveSelection(): SelectedResponse | null {
   let config = configs.find((item) => item.id === selection.configId);
   let rule = config?.rules.find((item) => item.id === selection.ruleId);
   if (!rule) {
@@ -97,17 +107,17 @@ function resolveSelection() {
     rule = config?.rules[0];
     selection.responseId = null;
   }
-  if (!rule) return null;
-  let responses;
+  if (!config || !rule) return null;
+  let responses: MockResponse[];
   if (Array.isArray(rule.responses)) {
     responses = rule.responses;
   } else {
-    responses = [rule.response];
+    responses = [rule.response!];
   }
   const response = responses.find((item) => item.id === selection.responseId)
     || responses.find((item) => item.id === rule.selectedResponseId) || responses[0];
   selection = { configId: config.id, ruleId: rule.id, responseId: response.id || null };
-  return { config, rule, responses, response };
+  return { config, rule, response };
 }
 
 function showSelection(pushHistory = false) {
@@ -115,10 +125,10 @@ function showSelection(pushHistory = false) {
   current = resolveSelection();
   const params = new URLSearchParams();
   if (current) {
-    params.set("config", selection.configId);
-    params.set("rule", selection.ruleId);
+    params.set("config", current.config.id);
+    params.set("rule", current.rule.id);
     if (selection.responseId) params.set("response", selection.responseId);
-    openConfigs.add(selection.configId);
+    openConfigs.add(current.config.id);
   }
   const url = `${location.pathname}#${params}`;
   if (pushHistory) {
@@ -177,7 +187,7 @@ function renderNavigation() {
       button.addEventListener("click", () => {
         selection = { configId: config.id, ruleId: rule.id, responseId: null };
         showSelection(true);
-        const selected = navigation.querySelector('[aria-current="true"]');
+        const selected = navigation.querySelector<HTMLButtonElement>('[aria-current="true"]')!;
         selected.focus({ preventScroll: true });
       });
       list.append(button);
@@ -201,16 +211,16 @@ function disabledBadge() {
   return badge;
 }
 
-function selectResponse(responseId) {
+function selectResponse(responseId: string) {
   if (selection.responseId === responseId) return;
   selection.responseId = responseId;
   showSelection(true);
 }
 
-function renderRule(config, rule, responses) {
+function renderRule(config: StoredConfig, rule: StoredRule) {
   document.title = `${rule.name || rule.id} — Response viewer`;
-  document.querySelector("#rule-title").textContent = `${config.name || config.id} / ${rule.name || rule.id}`;
-  const methodBadges = document.querySelector("#rule-method-badges");
+  document.querySelector("#rule-title")!.textContent = `${config.name || config.id} / ${rule.name || rule.id}`;
+  const methodBadges = document.querySelector("#rule-method-badges")!;
   methodBadges.replaceChildren();
   let methods = ["ALL"];
   if (rule.methods) methods = rule.methods;
@@ -225,30 +235,31 @@ function renderRule(config, rule, responses) {
   if (!config.enabled) states.push("Config off");
   if (!rule.enabled) states.push("Rule off");
   if ((config.formatVersion ?? 0) < 3) states.push("Outdated snapshot — Sync required");
-  const ruleInfo = document.querySelector("#rule-info");
+  const ruleInfo = document.querySelector<HTMLElement>("#rule-info")!;
   ruleInfo.textContent = states.join(" · ");
   ruleInfo.hidden = states.length === 0;
-  document.querySelector("#rule-pattern").textContent = rule.pattern;
-  document.querySelector("#source").textContent = config.sourceFile;
-  document.querySelector("#routing-note").hidden = !rule.routes;
+  document.querySelector("#rule-pattern")!.textContent = rule.pattern;
+  document.querySelector("#source")!.textContent = config.sourceFile;
+  document.querySelector<HTMLElement>("#routing-note")!.hidden = !rule.routes;
   const sameRoutingRule = routingDetails.dataset.configId === config.id && routingDetails.dataset.ruleId === rule.id;
   let routesOpen = false;
-  if (sameRoutingRule && routingDetails.firstElementChild) routesOpen = routingDetails.firstElementChild.open;
+  const previousDetails = routingDetails.firstElementChild as HTMLDetailsElement | null;
+  if (sameRoutingRule && previousDetails) routesOpen = previousDetails.open;
   routingDetails.replaceChildren();
   routingDetails.dataset.configId = config.id;
   routingDetails.dataset.ruleId = rule.id;
   if (rule.routes) {
-    const details = createRoutingDetails(rule, { onSelectResponse: selectResponse });
+    const details = createRoutingDetails(rule.routes, rule.responses!, { onSelectResponse: selectResponse });
     details.open = routesOpen;
     details.addEventListener("toggle", () => {
       if (editor) editor.refresh();
     });
     routingDetails.append(details);
   }
-  document.querySelector("#variant-field").hidden = !Array.isArray(rule.responses);
+  document.querySelector<HTMLElement>("#variant-field")!.hidden = !Array.isArray(rule.responses);
   responseSelect.replaceChildren();
   if (Array.isArray(rule.responses)) {
-    for (const item of responses) {
+    for (const item of rule.responses) {
       const option = document.createElement("option");
       option.value = item.id;
       option.textContent = item.name || item.id;
@@ -264,13 +275,13 @@ function renderResponse() {
     emptyState.textContent = "No rules to view. Import configs using Sync in the popup.";
     return;
   }
-  const { config, rule, responses, response } = current;
+  const { config, rule, response } = current;
   if (displayedRule !== rule) {
-    renderRule(config, rule, responses);
+    renderRule(config, rule);
     displayedRule = rule;
   }
-  if (Array.isArray(rule.responses)) responseSelect.value = response.id;
-  const responseStatus = document.querySelector("#response-status");
+  if (Array.isArray(rule.responses)) responseSelect.value = response.id!;
+  const responseStatus = document.querySelector<HTMLElement>("#response-status")!;
   responseStatus.textContent = `${response.status} ${response.statusText}`.trim();
   responseStatus.dataset.statusClass = String(Math.floor(response.status / 100));
   const delay = response.delay ?? rule.delay ?? 0;
@@ -280,10 +291,10 @@ function renderResponse() {
   } else {
     delayText = `${delay.min}–${delay.max} ms (random)`;
   }
-  document.querySelector("#response-delay").textContent = delayText;
+  document.querySelector("#response-delay")!.textContent = delayText;
   responseHeaders.textContent = JSON.stringify(response.headers, null, 2);
   if (!editor) {
-    editor = window.CodeMirror(document.querySelector("#editor"), {
+    editor = window.CodeMirror(document.querySelector<HTMLElement>("#editor")!, {
       mode: "application/json",
       readOnly: true,
       lineNumbers: true,
@@ -292,20 +303,21 @@ function renderResponse() {
       viewportMargin: 10
     });
   }
-  editor.operation(() => {
-    editor.setValue(JSON.stringify(response.body, null, 2));
-    editor.clearHistory();
-    editor.scrollTo(0, 0);
-    editor.refresh();
+  const activeEditor = editor;
+  activeEditor.operation(() => {
+    activeEditor.setValue(JSON.stringify(response.body, null, 2));
+    activeEditor.clearHistory();
+    activeEditor.scrollTo(0, 0);
+    activeEditor.refresh();
   });
 }
 
-function showStatus(message) {
+function showStatus(message: string) {
   status.textContent = message;
   status.hidden = false;
 }
 
-function messageOf(error) {
+function messageOf(error: unknown) {
   if (error instanceof Error) return error.message;
   return String(error);
 }

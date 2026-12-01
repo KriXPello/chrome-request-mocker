@@ -1,13 +1,29 @@
-import { resolveInputDefault } from "../../config/inputs.js";
-import { datetimeInputAsRaw } from "../../config/datetime.js";
-import { createDatetimeControl, createRelativeDatetimeControl } from "../controls/datetime-control.js";
-import { storedInputAsRaw } from "./input-drafts.js";
+import { resolveInputDefault } from "../../config/inputs";
+import { datetimeInputAsRaw } from "../../config/datetime";
+import { createDatetimeControl, createRelativeDatetimeControl } from "../controls/datetime-control";
+import type { InputDescriptor, InputDescriptors, InputValue, InputValues } from "../../types";
+import { storedInputAsRaw, type RawInputValues } from "./input-drafts";
 
-export function createInputEditor(config, values, draftValues, onChange, onError) {
+interface InputControl {
+  element: HTMLElement;
+  getRawValue(): string;
+  setRawValue(raw: string): void;
+  getValue(now: number): InputValue | undefined;
+}
+
+export type InputControls = Record<string, InputControl>;
+
+export function createInputEditor(
+  inputs: InputDescriptors,
+  values: InputValues,
+  draftValues: RawInputValues | null,
+  onChange: (controls: InputControls) => void,
+  onError: (error: unknown) => void
+) {
   const element = document.createElement("div");
   element.className = "input-editor";
-  const controls = Object.create(null);
-  for (const [id, descriptor] of Object.entries(config.inputs)) {
+  const controls: InputControls = Object.create(null);
+  for (const [id, descriptor] of Object.entries(inputs)) {
     const label = document.createElement("label");
     const heading = document.createElement("span");
     heading.className = "input-heading";
@@ -31,9 +47,7 @@ export function createInputEditor(config, values, draftValues, onChange, onError
     metadata.textContent = descriptor.type;
     heading.append(metadata);
     label.append(heading);
-    const hasDraft = draftValues !== null;
-    const value = hasDraft ? draftValues[id] : values[id];
-    const control = createInputControl(id, descriptor, value, label, hasDraft, values[id]);
+    const control = createInputControl(id, descriptor, label, values[id], draftValues?.[id]);
     controls[id] = control;
     if (Object.hasOwn(descriptor, "default")) {
       let defaultText = String(descriptor.default);
@@ -77,20 +91,24 @@ export function createInputEditor(config, values, draftValues, onChange, onError
   return { element, controls };
 }
 
-function createInputControl(id, descriptor, value, label, valueIsRaw, savedValue) {
+function createInputControl(
+  id: string,
+  descriptor: InputDescriptor,
+  label: HTMLLabelElement,
+  savedValue: InputValue | undefined,
+  rawValue?: string
+): InputControl {
   const name = descriptor.name || id;
   if (descriptor.type === "datetime") {
     label.className = "datetime-input";
-    let raw = datetimeInputAsRaw(value);
-    if (valueIsRaw) raw = value;
+    const raw = rawValue ?? datetimeInputAsRaw(savedValue);
     const control = createDatetimeControl(raw, savedValue, name);
     label.append(control.element);
     return control;
   }
   if (descriptor.type === "relative-datetime") {
     label.className = "datetime-input";
-    let raw = storedInputAsRaw(descriptor, value);
-    if (valueIsRaw) raw = value;
+    const raw = rawValue ?? storedInputAsRaw(descriptor, savedValue);
     const control = createRelativeDatetimeControl(raw, savedValue, name, descriptor.format);
     label.append(control.element);
     return control;
@@ -104,8 +122,8 @@ function createInputControl(id, descriptor, value, label, valueIsRaw, savedValue
       select.append(option);
     }
     select.value = "";
-    if (valueIsRaw) select.value = value;
-    else if (typeof value === "boolean") select.value = String(value);
+    if (rawValue !== undefined) select.value = rawValue;
+    else if (typeof savedValue === "boolean") select.value = String(savedValue);
     label.append(select);
     return {
       element: select,
@@ -122,7 +140,7 @@ function createInputControl(id, descriptor, value, label, valueIsRaw, savedValue
     const input = document.createElement("input");
     input.type = "number";
     input.step = "any";
-    input.value = value ?? "";
+    input.value = String(rawValue ?? savedValue ?? "");
     label.append(input);
     return {
       element: input,
@@ -139,7 +157,7 @@ function createInputControl(id, descriptor, value, label, valueIsRaw, savedValue
   }
   const input = document.createElement("input");
   input.type = "text";
-  input.value = value ?? "";
+  input.value = String(rawValue ?? savedValue ?? "");
   if (descriptor.masked) {
     input.type = "password";
     const toggle = document.createElement("button");
@@ -169,18 +187,18 @@ function createInputControl(id, descriptor, value, label, valueIsRaw, savedValue
   };
 }
 
-export function collectRawInputValues(config, controls) {
-  const values = Object.create(null);
-  for (const id of Object.keys(config.inputs)) {
+export function collectRawInputValues(inputs: InputDescriptors, controls: InputControls) {
+  const values: RawInputValues = Object.create(null);
+  for (const id of Object.keys(inputs)) {
     values[id] = controls[id].getRawValue();
   }
   return values;
 }
 
-export function collectInputValues(config, controls) {
-  const values = Object.create(null);
+export function collectInputValues(inputs: InputDescriptors, controls: InputControls) {
+  const values: InputValues = Object.create(null);
   const now = Date.now();
-  for (const id of Object.keys(config.inputs)) {
+  for (const id of Object.keys(inputs)) {
     const value = controls[id].getValue(now);
     if (value !== undefined) values[id] = value;
   }

@@ -1,4 +1,4 @@
-export function createMethodIndicator(methods) {
+export function createMethodIndicator(methods?: string[]) {
   const indicator = document.createElement("span");
   indicator.className = "rule-methods";
   let indicatedMethods = [""];

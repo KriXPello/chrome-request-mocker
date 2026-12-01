@@ -1,9 +1,85 @@
+import type {
+  BridgeMessage,
+  Conditions,
+  Delay,
+  JsonValue,
+  MockResponse,
+  RuntimeConfig,
+  RuntimeRule
+} from "../types";
+
+type PreparedRule = RuntimeRule & {
+  matcher: RegExp;
+}
+
+interface PreparedConfig extends Omit<RuntimeConfig, "rules"> {
+  rules: PreparedRule[];
+}
+
+interface MatchedRule extends Omit<PreparedRule, "response" | "delay"> {
+  response: MockResponse;
+  delay: number;
+  configuredDelay: Delay;
+}
+
+type PathParams = Record<string, string>;
+type CaptureValues = Record<string, string | string[] | undefined>;
+type ResponseConfig = Pick<MockResponse, "body" | "headers" | "status" | "statusText">;
+type RequestOutcome = "request" | "response" | "abort" | "timeout";
+type CompletionOutcome = Exclude<RequestOutcome, "request">;
+
+interface MockRequest {
+  id: number;
+  transport: "fetch" | "XHR";
+  method: string;
+  url: string;
+  rule: MatchedRule;
+}
+
+interface RequestLogDetails {
+  requestId: number;
+  event: RequestOutcome;
+  transport: MockRequest["transport"];
+  request: { method: string; url: string; query: Record<string, string | string[]> };
+  configId: string | null;
+  ruleId: string | null;
+  responseId: string | null;
+  delay: { resolved: number; min: number; max: number };
+  response?: ResponseConfig;
+}
+
+interface XhrMockState {
+  readyState: number;
+  status: number;
+  statusText: string;
+  responseURL: string;
+  text: string;
+  response: JsonValue | ArrayBuffer | Blob;
+  responseConfig: ResponseConfig;
+}
+
+interface XhrMetadata {
+  url: string;
+  matchingUrl: string;
+  method: string;
+  async: boolean;
+  aborted: boolean;
+  delegated: boolean;
+  mocked: boolean;
+  timer: number | null;
+  timeoutTimer: number | null;
+  state: XhrMockState | null;
+  request: MockRequest | null;
+  outcome: CompletionOutcome | null;
+}
+
 (() => {
   const INSTALL_FLAG = "__LOCAL_MOCK_EXTENSION_INSTALLED__";
   const SOURCE = "__LOCAL_MOCK_EXTENSION_V1__";
   const CONFIG_TIMEOUT_MS = 5000;
 
-  if (window[INSTALL_FLAG]) {
+  const pageWindow: Window & { [INSTALL_FLAG]?: true } = window;
+  if (pageWindow[INSTALL_FLAG]) {
     return;
   }
 
@@ -16,12 +92,13 @@
 
   let configLoaded = false;
   let interceptorInstalled = false;
-  let preparedConfig = null;
+  let preparedConfig: PreparedConfig | null = null;
   let latestBridgeRevision = -1;
   let nextRequestId = 0;
-  let resolveConfig;
+  // The Promise executor assigns this synchronously before messages or timers can settle config.
+  let resolveConfig!: (config: PreparedConfig | null) => void;
 
-  const configReady = new Promise((resolve) => {
+  const configReady = new Promise<PreparedConfig | null>((resolve) => {
     resolveConfig = resolve;
   });
 
@@ -31,7 +108,7 @@
 
   window.addEventListener("message", onBridgeMessage);
 
-  function onBridgeMessage(event) {
+  function onBridgeMessage(event: MessageEvent<BridgeMessage | null | undefined>) {
     if (event.source !== window) {
       return;
     }
@@ -46,7 +123,7 @@
         type: "INTERCEPTION_STATUS",
         requestId: message.requestId,
         installed: interceptorInstalled
-      }, "*");
+      } satisfies BridgeMessage, "*");
       return;
     }
     if (message.type !== "CONFIG") return;
@@ -72,14 +149,14 @@
     }
   }
 
-  function settleConfig(config, error, runtimeLoaded = false) {
+  function settleConfig(config: RuntimeConfig | null, error: string | null, runtimeLoaded = false) {
     configLoaded = true;
     clearTimeout(configTimeout);
     applyConfig(config, error, runtimeLoaded);
     resolveConfig(preparedConfig);
   }
 
-  function applyConfig(config, error, runtimeLoaded = false) {
+  function applyConfig(config: RuntimeConfig | null, error: string | null, runtimeLoaded = false) {
 
     if (error) {
       console.warn(`[Chrome Request Mocker] ${error}`);
@@ -92,13 +169,13 @@
 
   }
 
-  function prepareConfig(config) {
+  function prepareConfig(config: RuntimeConfig | null): PreparedConfig {
     const logging = config?.logging ?? { mode: "short", includeResponse: false };
     if (!config || !Array.isArray(config.rules)) {
       return { rules: [], logging };
     }
 
-    const rules = [];
+    const rules: PreparedRule[] = [];
     for (const rule of config.rules) {
       try {
         rules.push({
@@ -113,7 +190,7 @@
     return { rules, logging };
   }
 
-  function globToRegExp(glob) {
+  function globToRegExp(glob: string) {
     let source = "^";
     const special = new Set(["\\", "^", "$", ".", "+", "(", ")", "[", "]", "{", "}", "|"]);
 
@@ -139,7 +216,7 @@
     return new RegExp(source);
   }
 
-  function absoluteUrl(input) {
+  function absoluteUrl(input: RequestInfo | URL) {
     try {
       if (input instanceof Request) {
         return input.url;
@@ -150,7 +227,7 @@
     }
   }
 
-  function urlForMatching(url) {
+  function urlForMatching(url: string) {
     try {
       const parsed = new URL(url);
       parsed.search = "";
@@ -161,7 +238,12 @@
     }
   }
 
-  function matchingRule(config, matchingUrl, method, requestUrl) {
+  function matchingRule(
+    config: PreparedConfig | null,
+    matchingUrl: string,
+    method: string,
+    requestUrl: string
+  ): MatchedRule | null {
     if (!config) {
       return null;
     }
@@ -170,7 +252,7 @@
       if (rule.methods && !rule.methods.includes(method)) continue;
       const match = rule.matcher.exec(matchingUrl);
       if (!match) continue;
-      const params = Object.create(null);
+      const params: PathParams = Object.create(null);
       for (const [index, name] of (rule.patternParams || []).entries()) {
         const value = match[index + 1];
         try {
@@ -181,7 +263,7 @@
       }
       let resolvedRule;
       try {
-        const values = { ...params };
+        const values: CaptureValues = { ...params };
         if (rule.queryMap) {
           const query = new URL(requestUrl).searchParams;
           for (const [parameter, name] of Object.entries(rule.queryMap)) {
@@ -221,11 +303,11 @@
     return null;
   }
 
-  function resolveCapturedValues(rule, values) {
+  function resolveCapturedValues(rule: PreparedRule, values: CaptureValues) {
     if (!rule.valueTemplates) return rule;
     const resolved = structuredClone(rule);
     for (const template of rule.valueTemplates) {
-      let value = "";
+      let value: CaptureValues[string] = "";
       for (const part of template.parts) {
         if ("id" in part) {
           let captured = String(values[part.id]);
@@ -238,8 +320,9 @@
       if (template.exactTyped && template.parts.length === 1 && "id" in template.parts[0]) {
         value = values[template.parts[0].id];
       }
-      let target = resolved;
-      for (const key of template.path.slice(0, -1)) target = target[key];
+      let target: object = resolved;
+      // Runtime templates record paths through the rule's objects and arrays to the templated value.
+      for (const key of template.path.slice(0, -1)) target = (target as Record<string | number, object>)[key];
       Object.defineProperty(target, template.path[template.path.length - 1], {
         value,
         enumerable: true,
@@ -250,14 +333,14 @@
     return resolved;
   }
 
-  function queryMatches(query, requestUrl) {
+  function queryMatches(query: Conditions | undefined, requestUrl: string) {
     if (!query) return true;
     let parsed;
     try { parsed = new URL(requestUrl); } catch { return false; }
     return conditionsMatch(query, (name) => parsed.searchParams.getAll(name));
   }
 
-  function conditionsMatch(conditions, valuesForName) {
+  function conditionsMatch(conditions: Conditions | undefined, valuesForName: (name: string) => string[]) {
     if (!conditions) return true;
     return conditions.some((alternative) => Object.entries(alternative).every(([name, patterns]) => {
       const values = valuesForName(name);
@@ -265,20 +348,21 @@
     }));
   }
 
-  function routedResponse(rule, requestUrl, params) {
+  function routedResponse(rule: PreparedRule, requestUrl: string, params: PathParams) {
     if (!Array.isArray(rule.routes)) return rule.response;
     for (const route of rule.routes) {
       if (queryMatches(route.query, requestUrl) && conditionsMatch(route.params, (name) => {
         if (Object.hasOwn(params, name)) return [params[name]];
         return [];
       })) {
-        return rule.responses.find((response) => response.id === route.responseId) || null;
+        // Config normalization only permits routes alongside a responses array.
+        return rule.responses!.find((response) => response.id === route.responseId) || null;
       }
     }
     return null;
   }
 
-  function queryGlobMatches(pattern, value) {
+  function queryGlobMatches(pattern: string, value: string) {
     let source = "^";
     for (let index = 0; index < pattern.length; index += 1) {
       const char = pattern[index];
@@ -298,17 +382,17 @@
     return new RegExp(`${source}$`, "u").test(value);
   }
 
-  function escapeRegExp(value) {
+  function escapeRegExp(value: string) {
     return value.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
   }
 
-  function sleep(ms, signal) {
+  function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
     if (signal?.aborted) {
       return Promise.reject(abortError());
     }
 
     return new Promise((resolve, reject) => {
-      let timer = null;
+      let timer: number | null = null;
 
       const cleanup = () => {
         if (timer !== null) {
@@ -335,7 +419,7 @@
     return new DOMException("The operation was aborted.", "AbortError");
   }
 
-  function responseForRule(rule) {
+  function responseForRule(rule: MatchedRule): ResponseConfig {
     const response = rule.response;
     return {
       body: response.body,
@@ -345,14 +429,15 @@
     };
   }
 
-  function beginMockRequest(transport, method, url, rule) {
+  function beginMockRequest(transport: MockRequest["transport"], method: string, url: string, rule: MatchedRule) {
     const request = { id: ++nextRequestId, transport, method, url, rule };
     logMockRequest(request, "request");
     return request;
   }
 
-  function logMockRequest(request, outcome) {
-    const logging = preparedConfig.logging;
+  function logMockRequest(request: MockRequest, outcome: RequestOutcome) {
+    // A request can only be mocked after a prepared config supplied its matching rule.
+    const logging = preparedConfig!.logging;
     if (logging.mode === "off") return;
     const { id, transport, method, url, rule } = request;
     let path = url;
@@ -385,7 +470,7 @@
     }
     const delayMs = Math.round(rule.delay);
     const summary = `[Mock #${id}] ${eventName} ${transport} ${method} ${path}${result} · delay ${delayMs} ms`;
-    let loggedResponse;
+    let loggedResponse: ResponseConfig | undefined;
     if (logging.includeResponse && outcome === "request") {
       let body = null;
       if (method !== "HEAD" && ![204, 205, 304].includes(response.status)) {
@@ -406,7 +491,7 @@
       }
       return;
     }
-    let query = {};
+    let query: Record<string, string | string[]> = {};
     if (parsedUrl) {
       query = Object.fromEntries([...new Set(parsedUrl.searchParams.keys())].map((key) => {
         const values = parsedUrl.searchParams.getAll(key);
@@ -414,13 +499,10 @@
         return [key, values];
       }));
     }
-    let min = rule.configuredDelay;
-    let max = min;
-    if (typeof rule.configuredDelay === "object") {
-      min = rule.configuredDelay.min;
-      max = rule.configuredDelay.max;
-    }
-    const details = {
+    const { configuredDelay } = rule;
+    const min = typeof configuredDelay === "object" ? configuredDelay.min : configuredDelay;
+    const max = typeof configuredDelay === "object" ? configuredDelay.max : configuredDelay;
+    const details: RequestLogDetails = {
       requestId: id,
       event: outcome,
       transport,
@@ -441,14 +523,15 @@
   function patchFetch() {
     const nativeFetch = window.fetch;
 
-    window.fetch = async function localMockFetch(input, init) {
+    window.fetch = async function localMockFetch(this: unknown, input: RequestInfo | URL, init?: RequestInit) {
       const config = configLoaded ? preparedConfig : await configReady;
       const url = absoluteUrl(input);
       const method = effectiveFetchMethod(input, init);
       const rule = matchingRule(config, urlForMatching(url), method, url);
 
       if (!rule) {
-        return nativeFetch.apply(this, arguments);
+        // Use the wrapper's call tuple without dropping extra arguments or filling in omitted ones.
+        return nativeFetch.apply(this, arguments as IArguments & Parameters<typeof nativeFetch>);
       }
 
       const request = beginMockRequest("fetch", method, url, rule);
@@ -456,7 +539,8 @@
       try {
         await sleep(rule.delay, signal);
       } catch (error) {
-        if (error.name === "AbortError") logMockRequest(request, "abort");
+        // sleep rejects with a DOMException on abort; only its name is inspected here.
+        if ((error as { name?: unknown }).name === "AbortError") logMockRequest(request, "abort");
         throw error;
       }
 
@@ -484,7 +568,7 @@
     };
   }
 
-  function effectiveFetchMethod(input, init) {
+  function effectiveFetchMethod(input: RequestInfo | URL, init?: RequestInit) {
     if (init && init.method !== undefined) {
       return String(init.method).toUpperCase();
     }
@@ -505,7 +589,7 @@
     const nativeOpen = NativeXHR.prototype.open;
     const nativeSend = NativeXHR.prototype.send;
     const nativeAbort = NativeXHR.prototype.abort;
-    const metadata = new WeakMap();
+    const metadata = new WeakMap<XMLHttpRequest, XhrMetadata>();
 
     const mockOwnProperties = [
       "readyState",
@@ -517,9 +601,21 @@
       "responseXML",
       "getResponseHeader",
       "getAllResponseHeaders"
-    ];
+    ] as const satisfies readonly (keyof XMLHttpRequest)[];
 
-    NativeXHR.prototype.open = function localMockOpen(method, url, async = true, user, password) {
+    type MockOwnProperty = (typeof mockOwnProperties)[number];
+    type MockGetterProperty = Exclude<MockOwnProperty, "getResponseHeader" | "getAllResponseHeaders">;
+    type MockGetterValues = Pick<XMLHttpRequest, Exclude<MockGetterProperty, "response">>
+      & { response: XhrMockState["response"] };
+
+    NativeXHR.prototype.open = function localMockOpen(
+      this: XMLHttpRequest,
+      method: string,
+      url: string | URL,
+      async: boolean = true,
+      user?: string | null,
+      password?: string | null
+    ) {
       clearMockProperties(this, mockOwnProperties);
 
       const result = nativeOpen.call(this, method, url, async, user, password);
@@ -542,7 +638,10 @@
       return result;
     };
 
-    NativeXHR.prototype.send = function localMockSend(body = null) {
+    NativeXHR.prototype.send = function localMockSend(
+      this: XMLHttpRequest,
+      body: Parameters<XMLHttpRequest["send"]>[0] = null
+    ) {
       const xhr = this;
       const meta = metadata.get(xhr);
 
@@ -594,7 +693,7 @@
       return undefined;
     };
 
-    NativeXHR.prototype.abort = function localMockAbort() {
+    NativeXHR.prototype.abort = function localMockAbort(this: XMLHttpRequest) {
       const meta = metadata.get(this);
 
       if (!meta || meta.delegated) {
@@ -602,8 +701,9 @@
       }
 
       meta.aborted = true;
-      clearTimeout(meta.timer);
-      clearTimeout(meta.timeoutTimer);
+      // Browsers accept null timer IDs as 0 even though the DOM types omit null.
+      (clearTimeout as (id: number | null) => void)(meta.timer);
+      (clearTimeout as (id: number | null) => void)(meta.timeoutTimer);
 
       if (meta.mocked) {
         logMockXhr(meta, "abort");
@@ -619,7 +719,7 @@
       return undefined;
     };
 
-    function beginMockXhr(xhr, meta, rule) {
+    function beginMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: MatchedRule) {
       meta.mocked = true;
       meta.request = beginMockRequest("XHR", meta.method, meta.url, rule);
       meta.state = makeMockState(xhr, meta.url, responseForRule(rule), meta.method);
@@ -634,9 +734,10 @@
             return;
           }
 
-          meta.state.readyState = 4;
-          meta.state.status = 0;
-          meta.state.statusText = "";
+          // This timer is only registered after state is initialized, and state is never cleared.
+          meta.state!.readyState = 4;
+          meta.state!.status = 0;
+          meta.state!.statusText = "";
           logMockXhr(meta, "timeout");
           xhr.dispatchEvent(new Event("readystatechange"));
           xhr.dispatchEvent(new Event("timeout"));
@@ -653,7 +754,7 @@
       }, rule.delay);
     }
 
-    function completeMockXhr(xhr, meta, rule) {
+    function completeMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: MatchedRule) {
       if (!meta.state) {
         meta.state = makeMockState(xhr, meta.url, responseForRule(rule), meta.method);
         installMockProperties(xhr, meta.state);
@@ -685,17 +786,23 @@
       xhr.dispatchEvent(new Event("loadend"));
     }
 
-    function logMockXhr(meta, outcome) {
+    function logMockXhr(meta: XhrMetadata, outcome: CompletionOutcome) {
       if (meta.outcome) return;
       meta.outcome = outcome;
-      logMockRequest(meta.request, outcome);
+      // Mock outcome handlers run after beginMockRequest has set the request.
+      logMockRequest(meta.request!, outcome);
     }
 
-    function makeMockState(xhr, url, responseConfig, method) {
+    function makeMockState(
+      xhr: XMLHttpRequest,
+      url: string,
+      responseConfig: ResponseConfig,
+      method: string
+    ): XhrMockState {
       const bodyless = method === "HEAD" || [204, 205, 304].includes(responseConfig.status);
       const text = bodyless ? "" : JSON.stringify(responseConfig.body);
       const responseType = xhr.responseType || "";
-      let response;
+      let response: XhrMockState["response"];
 
       if (responseType === "json") {
         response = bodyless ? null : responseConfig.body;
@@ -722,7 +829,7 @@
       };
     }
 
-    function installMockProperties(xhr, state) {
+    function installMockProperties(xhr: XMLHttpRequest, state: XhrMockState) {
       defineGetter(xhr, "readyState", () => state.readyState);
       defineGetter(xhr, "status", () => state.status);
       defineGetter(xhr, "statusText", () => state.statusText);
@@ -741,7 +848,7 @@
 
       Object.defineProperty(xhr, "getResponseHeader", {
         configurable: true,
-        value(name) {
+        value(name: string): string | null {
           if (state.readyState < 2) {
             return null;
           }
@@ -754,7 +861,7 @@
 
       Object.defineProperty(xhr, "getAllResponseHeaders", {
         configurable: true,
-        value() {
+        value(): string {
           if (state.readyState < 2) {
             return "";
           }
@@ -764,7 +871,11 @@
       });
     }
 
-    function defineGetter(target, name, getter) {
+    function defineGetter<Key extends keyof MockGetterValues>(
+      target: XMLHttpRequest,
+      name: Key,
+      getter: () => MockGetterValues[Key]
+    ) {
       Object.defineProperty(target, name, {
         configurable: true,
         enumerable: true,
@@ -772,10 +883,11 @@
       });
     }
 
-    function clearMockProperties(xhr, properties) {
+    function clearMockProperties(xhr: XMLHttpRequest, properties: readonly MockOwnProperty[]) {
       for (const property of properties) {
         try {
-          delete xhr[property];
+          // Only these optional own mock descriptors are removed, not the readonly native properties.
+          delete (xhr as Partial<Record<MockOwnProperty, unknown>>)[property];
         } catch {
           // Ignore non-configurable properties from unusual XHR implementations.
         }

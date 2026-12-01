@@ -1,7 +1,20 @@
-import { createMethodIndicator } from "../controls/method-indicator.js";
-import { createQueryDetails } from "../controls/rule-details.js";
+import type { ResponseVariant, StoredRule } from "../../types";
+import { createMethodIndicator } from "../controls/method-indicator";
+import { createQueryDetails } from "../controls/rule-details";
 
-export function createRuleRow(rule, { oldSnapshot, syncInProgress, formatVersion, onToggle, onSelectResponse, onViewResponse }) {
+interface RuleRowOptions {
+  oldSnapshot: boolean;
+  syncInProgress: boolean;
+  formatVersion: number;
+  onToggle: (input: HTMLInputElement) => void;
+  onSelectResponse: (select: HTMLSelectElement) => void;
+  onViewResponse: (responseId?: string) => void;
+}
+
+export function createRuleRow(
+  rule: StoredRule,
+  { oldSnapshot, syncInProgress, formatVersion, onToggle, onSelectResponse, onViewResponse }: RuleRowOptions
+) {
   const row = document.createElement("div");
   row.className = "rule";
   row.append(createMethodIndicator(rule.methods));
@@ -63,20 +76,20 @@ export function createRuleRow(rule, { oldSnapshot, syncInProgress, formatVersion
     row.append(createQueryDetails(rule.query));
   }
   if (formatVersion === 3 && Array.isArray(rule.responses) && rule.routes) {
-    row.append(createRoutedResponseList(rule, onViewResponse));
+    row.append(createRoutedResponseList(rule.routes.length, rule.responses, onViewResponse));
   }
   return row;
 }
 
-function createRoutedResponseList(rule, onViewResponse) {
+function createRoutedResponseList(routeCount: number, responses: ResponseVariant[], onViewResponse: (responseId: string) => void) {
   const details = document.createElement("details");
   details.className = "rule-details routed-response-details";
   const summary = document.createElement("summary");
-  summary.textContent = `Automatic · ${rule.routes.length} routes`;
+  summary.textContent = `Automatic · ${routeCount} routes`;
   details.append(summary);
   const list = document.createElement("ul");
   list.className = "routed-response-list";
-  for (const response of rule.responses) {
+  for (const response of responses) {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";

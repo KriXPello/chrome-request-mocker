@@ -1,22 +1,24 @@
-import { DATETIME_FORMATS, isValidDatetimeInput, isValidRelativeDatetimeInput, relativeDatetimeValue } from "./datetime.js";
-import { VARIABLE_NAME_PATTERN } from "./templates.js";
+import { DATETIME_FORMATS, isValidDatetimeInput, isValidRelativeDatetimeInput, relativeDatetimeValue } from "./datetime";
+import { VARIABLE_NAME_PATTERN } from "./templates";
+import type { DatetimeFormat, InputDescriptors, InputType, InputValue, InputValues, ReadyInputValues } from "../types";
+import { isRecord } from "./validation";
 
 const INPUT_TYPES = new Set(["string", "number", "boolean", "datetime", "relative-datetime"]);
 
-export function normalizeInputs(value, prefix) {
+export function normalizeInputs(value: unknown, prefix: string): InputDescriptors | undefined {
   if (value === undefined) {
     return undefined;
   }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error(`${prefix}: inputs must be an object`);
   }
 
-  const result = Object.create(null);
+  const result: InputDescriptors = Object.create(null);
   for (const [id, descriptor] of Object.entries(value)) {
     if (!VARIABLE_NAME_PATTERN.test(id)) {
       throw new Error(`${prefix}: invalid input id "${id}"`);
     }
-    if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) {
+    if (!isRecord(descriptor)) {
       throw new Error(`${prefix}: inputs.${id} must be an object`);
     }
     for (const key of Object.keys(descriptor)) {
@@ -31,42 +33,45 @@ export function normalizeInputs(value, prefix) {
       throw new Error(`${prefix}: inputs.${id}.description must be a string`);
     }
     const type = descriptor.type ?? "string";
-    if (!INPUT_TYPES.has(type)) {
+    if (typeof type !== "string" || !INPUT_TYPES.has(type)) {
       throw new Error(`${prefix}: invalid type for inputs.${id}`);
     }
     const masked = descriptor.masked ?? false;
     if (typeof masked !== "boolean" || ("masked" in descriptor && type !== "string")) {
       throw new Error(`${prefix}: masked is only valid for string inputs`);
     }
-    result[id] = { name: descriptor.name ?? id, type, masked };
+    result[id] = { name: typeof descriptor.name === "string" ? descriptor.name : id, type: type as InputType, masked };
     if (type === "datetime" || type === "relative-datetime") {
-      let format = "iso";
+      let format: unknown = "iso";
       if ("format" in descriptor) format = descriptor.format;
-      if (!DATETIME_FORMATS.has(format)) {
+      if (typeof format !== "string" || !DATETIME_FORMATS.has(format)) {
         throw new Error(`${prefix}: invalid format for inputs.${id}`);
       }
-      result[id].format = format;
+      result[id].format = format as DatetimeFormat;
     } else if ("format" in descriptor) {
       throw new Error(`${prefix}: format is only valid for datetime and relative-datetime inputs`);
     }
-    if ("description" in descriptor) result[id].description = descriptor.description;
+    if (typeof descriptor.description === "string") result[id].description = descriptor.description;
     if ("default" in descriptor) {
-      result[id].default = descriptor.default;
       try {
-        resolveInputDefault(result[id], Date.now());
+        resolveInputDefault({ ...result[id], default: descriptor.default }, Date.now());
       } catch (error) {
-        throw new Error(`${prefix}: inputs.${id}.default: ${error.message}`);
+        throw new Error(`${prefix}: inputs.${id}.default: ${error instanceof Error ? error.message : String(error)}`);
       }
+      // Validation above establishes the primitive default for this input type.
+      result[id].default = descriptor.default as string | number | boolean;
     }
   }
   return result;
 }
 
-export function resolveInputDefault(descriptor, now) {
+export function resolveInputDefault(descriptor: { type: InputType; default?: unknown }, now: number): InputValue | undefined {
   if (!Object.hasOwn(descriptor, "default")) return undefined;
   let value = descriptor.default;
   if (descriptor.type === "relative-datetime") {
-    value = { offsetSeconds: descriptor.default, value: relativeDatetimeValue(descriptor.default, now) };
+    // Keep the original arithmetic and validation order for malformed defaults.
+    const offset = descriptor.default as number;
+    value = { offsetSeconds: offset, value: relativeDatetimeValue(offset, now) };
   }
   if (!isValidInputValue(descriptor.type, value)) {
     throw new Error(`must be a valid ${descriptor.type} value`);
@@ -74,12 +79,12 @@ export function resolveInputDefault(descriptor, now) {
   return value;
 }
 
-export function inputsReady(inputs, values) {
+export function inputsReady(inputs: InputDescriptors | undefined, values: InputValues): values is ReadyInputValues {
   const readiness = inputReadiness(inputs, values);
   return readiness.ready === readiness.total;
 }
 
-export function inputReadiness(inputs, values) {
+export function inputReadiness(inputs: InputDescriptors | undefined, values: InputValues): { ready: number; total: number; missing: number } {
   const entries = Object.entries(inputs || {});
   let ready = 0;
   for (const [id, descriptor] of entries) {
@@ -89,7 +94,7 @@ export function inputReadiness(inputs, values) {
   return { ready, total: entries.length, missing: entries.length - ready };
 }
 
-export function isValidInputValue(type, value) {
+export function isValidInputValue(type: InputType, value: unknown): value is InputValue {
   switch (type) {
     case "boolean": return typeof value === "boolean";
     case "number": return typeof value === "number" && Number.isFinite(value);

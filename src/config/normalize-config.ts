@@ -1,13 +1,15 @@
-import { normalizeInputs } from "./inputs.js";
-import { getPatternParams } from "./url-pattern.js";
-import { validateTemplate, VARIABLE_NAME_PATTERN } from "./templates.js";
+import { normalizeInputs } from "./inputs";
+import { getPatternParams } from "./url-pattern";
+import { validateTemplate, VARIABLE_NAME_PATTERN } from "./templates";
+import { isRecord } from "./validation";
+import type { Conditions, Config, Delay, JsonValue, MockResponse, ResponseVariant, Route, Rule, TemplateNamespace } from "../types";
 
-function normalizeQueryMap(value, namespace, prefix) {
+function normalizeQueryMap(value: unknown, namespace: TemplateNamespace, prefix: string): Record<string, string> | undefined {
   if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error(`${prefix}: queryMap must be an object`);
   }
-  const result = Object.create(null);
+  const result: Record<string, string> = Object.create(null);
   const names = new Set();
   for (const [parameter, id] of Object.entries(value)) {
     if (!parameter.trim()) throw new Error(`${prefix}: queryMap parameter names must be non-empty`);
@@ -23,33 +25,33 @@ function normalizeQueryMap(value, namespace, prefix) {
   return result;
 }
 
-export function normalizeConfig(value, filename) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail(filename, "top level must be an object");
+export function normalizeConfig(value: unknown, filename: string): Config {
+  if (!isRecord(value)) fail(filename, "top level must be an object");
   if (typeof value.id !== "string" || !value.id.trim()) fail(filename, "id must be a non-empty string");
   if ("name" in value && typeof value.name !== "string") fail(filename, "name must be a string");
   if (!Array.isArray(value.rules)) fail(filename, '"rules" must be an array');
   const inputs = normalizeInputs(value.inputs, filename);
   const ids = new Set();
-  const rules = value.rules.map((rule, index) => {
+  const rules: Rule[] = value.rules.map((rule: unknown, index: number): Rule => {
     const prefix = `${filename}: rules[${index}]`;
-    if (!rule || typeof rule !== "object" || Array.isArray(rule)) fail(prefix, "must be an object");
+    if (!isRecord(rule)) fail(prefix, "must be an object");
     if (typeof rule.id !== "string" || !rule.id.trim()) fail(prefix, "id must be a non-empty string");
     if (ids.has(rule.id)) fail(prefix, `id "${rule.id}" is duplicated`);
     ids.add(rule.id);
     if ("name" in rule && typeof rule.name !== "string") fail(prefix, "name must be a string");
     if (typeof rule.pattern !== "string" || !rule.pattern) fail(prefix, "pattern must be a non-empty string");
     const captures = getPatternParams(rule.pattern, inputs, `${prefix}.pattern`);
-    const templateInputs = { ...(inputs || {}), ...Object.fromEntries(captures.map((id) => [id, true])) };
+    const templateInputs: TemplateNamespace = { ...(inputs || {}), ...Object.fromEntries(captures.map((id) => [id, true])) };
     const queryMap = normalizeQueryMap(rule.queryMap, templateInputs, prefix);
     for (const id of Object.values(queryMap || {})) {
       Object.defineProperty(templateInputs, id, { value: true, enumerable: true });
     }
     if (("response" in rule) === ("responses" in rule)) fail(prefix, "exactly one of response or responses is required");
-    let response;
+    let response: MockResponse | ResponseVariant[];
     if ("responses" in rule) {
       if (!Array.isArray(rule.responses) || rule.responses.length === 0) fail(prefix, "responses must be a non-empty array");
       const responseIds = new Set();
-      response = rule.responses.map((item, responseIndex) => {
+      response = rule.responses.map((item: unknown, responseIndex: number) => {
         const responsePrefix = `${prefix}: responses[${responseIndex}]`;
         if (!isPlainObject(item)) fail(responsePrefix, "must be an object");
         if (typeof item.id !== "string" || !item.id.trim()) fail(responsePrefix, "id must be a non-empty string");
@@ -74,9 +76,9 @@ export function normalizeConfig(value, filename) {
       validateBodyTemplates(item.body, templateInputs, `${prefix}.response${Array.isArray(response) ? `s[${responseIndex}]` : ""}.body`);
       for (const [header, text] of Object.entries(item.headers)) validateTemplate(text, templateInputs, `${prefix}.headers.${header}`);
     }
-    let delay = 0;
+    let delay: Delay = 0;
     if ("delay" in rule) delay = normalizeDelay(rule.delay, `${prefix}.delay`);
-    let methods;
+    let methods: string[] | undefined;
     if ("methods" in rule) {
       if (!Array.isArray(rule.methods) || rule.methods.length === 0) fail(prefix, "methods must be a non-empty array");
       methods = [];
@@ -93,21 +95,21 @@ export function normalizeConfig(value, filename) {
   return { id: value.id, ...(typeof value.name === "string" ? { name: value.name } : {}), ...(inputs ? { inputs } : {}), rules };
 }
 
-function validateBodyTemplates(value, inputs, location) {
+function validateBodyTemplates(value: JsonValue, inputs: TemplateNamespace, location: string): void {
   if (typeof value === "string") { validateTemplate(value, inputs, location); return; }
   if (Array.isArray(value)) { value.forEach((item, index) => validateBodyTemplates(item, inputs, `${location}[${index}]`)); return; }
   if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) validateBodyTemplates(item, inputs, `${location}.${key}`);
 }
 
-function validateQueryTemplates(query, inputs, location) {
+function validateQueryTemplates(query: Conditions | null | undefined, inputs: TemplateNamespace, location: string): void {
   for (const [index, alternative] of (query || []).entries()) for (const [name, patterns] of Object.entries(alternative)) {
     patterns.forEach((pattern, patternIndex) => validateTemplate(pattern, inputs, `${location}[${index}].${name}[${patternIndex}]`));
   }
 }
 
-function fail(filename, message) { throw new Error(`${filename}: ${message}`); }
+function fail(filename: string, message: string): never { throw new Error(`${filename}: ${message}`); }
 
-function normalizeDelay(value, prefix) {
+function normalizeDelay(value: unknown, prefix: string): Delay {
   if (typeof value === "number") {
     if (!Number.isFinite(value) || value < 0) fail(prefix, "must be a finite number >= 0");
     return value;
@@ -120,15 +122,17 @@ function normalizeDelay(value, prefix) {
   return { min, max };
 }
 
-function normalizeResponse(value, prefix, allowName = false, responseId = null) {
-  let delay;
+function normalizeResponse(value: Record<string, unknown>, prefix: string, allowName: true, responseId: string): ResponseVariant;
+function normalizeResponse(value: Record<string, unknown>, prefix: string): MockResponse;
+function normalizeResponse(value: Record<string, unknown>, prefix: string, allowName = false, responseId: string | null = null): MockResponse {
+  let delay: Delay | undefined;
   if ("delay" in value) delay = normalizeDelay(value.delay, `${prefix}.response.delay`);
   const status = "status" in value ? value.status : 200;
-  if (!Number.isInteger(status) || status < 200 || status > 599) fail(prefix, "response.status must be an integer from 200 through 599");
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) fail(prefix, "response.status must be an integer from 200 through 599");
   const statusText = "statusText" in value ? value.statusText : "";
   if (typeof statusText !== "string" || !isValidHttpText(statusText)) fail(prefix, "response.statusText must be a valid HTTP status text");
   if ("headers" in value && !isPlainObject(value.headers)) fail(prefix, "response.headers must be an object");
-  const headers = Object.create(null);
+  const headers: Record<string, string> = Object.create(null);
   headers["Content-Type"] = "application/json";
   for (const [name, headerValue] of Object.entries(value.headers || {})) {
     if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) fail(prefix, `invalid response header name "${name}"`);
@@ -141,22 +145,22 @@ function normalizeResponse(value, prefix, allowName = false, responseId = null) 
   if (allowName && "name" in value && (typeof value.name !== "string" || !value.name.trim())) {
     fail(prefix, "name must be a non-empty string");
   }
-  return { ...(responseId ? { id: responseId } : {}), body: value.body, headers, status, statusText,
+  return { ...(responseId ? { id: responseId } : {}), body: value.body as JsonValue, headers, status, statusText,
     ...(delay !== undefined ? { delay } : {}),
     ...(allowName && typeof value.name === "string" ? { name: value.name } : {}) };
 }
 
-function normalizeConditions(value, prefix, field = "query") {
+function normalizeConditions(value: unknown, prefix: string, field = "query"): Conditions | null {
   if (value === undefined) return null;
   if (!Array.isArray(value) || value.length === 0) fail(prefix, `${field} must be a non-empty array`);
-  return value.map((alternative, index) => {
+  return value.map((alternative: unknown, index: number) => {
     const queryPrefix = `${prefix}: ${field}[${index}]`;
     if (!isPlainObject(alternative) || Object.keys(alternative).length === 0) fail(queryPrefix, "must be a non-empty object");
-    const result = {};
+    const result: Record<string, string[]> = {};
     for (const [name, configured] of Object.entries(alternative)) {
       if (!name.trim()) fail(queryPrefix, "parameter names must be non-empty strings");
-      const values = Array.isArray(configured) ? configured : [configured];
-      if (values.length === 0 || values.some((item) => typeof item !== "string")) fail(queryPrefix, `${field} parameter "${name}" must be a string or non-empty string array`);
+      const values: unknown[] = Array.isArray(configured) ? configured : [configured];
+      if (values.length === 0 || !values.every((item): item is string => typeof item === "string")) fail(queryPrefix, `${field} parameter "${name}" must be a string or non-empty string array`);
       for (const item of values) validateGlob(item, queryPrefix);
       Object.defineProperty(result, name, {
         value: values,
@@ -169,7 +173,7 @@ function normalizeConditions(value, prefix, field = "query") {
   });
 }
 
-function validateGlob(value, prefix) {
+function validateGlob(value: string, prefix: string): void {
   for (let index = 0; index < value.length; index += 1) {
     if (value[index] === "\\") {
       const next = value[index + 1];
@@ -179,7 +183,7 @@ function validateGlob(value, prefix) {
   }
 }
 
-function normalizeRoutes(value, responses, query, prefix, captures) {
+function normalizeRoutes(value: unknown, responses: MockResponse | ResponseVariant[], query: Conditions | null, prefix: string, captures: string[]): Route[] | null {
   if (value === undefined) return null;
   if (!Array.isArray(value)) fail(prefix, "routes must be a non-empty array");
   if (!Array.isArray(responses)) fail(prefix, "routes requires responses");
@@ -187,7 +191,7 @@ function normalizeRoutes(value, responses, query, prefix, captures) {
   if (value.length === 0) fail(prefix, "routes must be a non-empty array");
   const ids = new Set(responses.map((item) => item.id));
   let fallback = false;
-  return value.map((route, index) => {
+  return value.map((route: unknown, index: number) => {
     const routePrefix = `${prefix}: routes[${index}]`;
     if (!isPlainObject(route) || typeof route.responseId !== "string" || !ids.has(route.responseId)) fail(routePrefix, "responseId must reference a response");
     const routeQuery = normalizeConditions(route.query, routePrefix);
@@ -203,13 +207,13 @@ function normalizeRoutes(value, responses, query, prefix, captures) {
   });
 }
 
-function isPlainObject(value) {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
 
-function isValidHttpText(value) {
+function isValidHttpText(value: string): boolean {
   return [...value].every((char) => {
     const code = char.charCodeAt(0);
     return code === 9 || (code >= 32 && code <= 126) || (code >= 128 && code <= 255);

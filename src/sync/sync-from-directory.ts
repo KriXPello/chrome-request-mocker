@@ -1,7 +1,8 @@
-import { replaceConfigsAfterSync } from "../storage/db.js";
-import { normalizeConfig } from "../config/normalize-config.js";
+import { replaceConfigsAfterSync } from "../storage/db";
+import { normalizeConfig } from "../config/normalize-config";
+import type { ImportedConfig, SyncMeta } from "../types";
 
-export async function syncConfigsFromDirectory(directoryHandle) {
+export async function syncConfigsFromDirectory(directoryHandle: FileSystemDirectoryHandle) {
   const permission = await directoryHandle.queryPermission({ mode: "read" });
   if (permission !== "granted") {
     const requested = await directoryHandle.requestPermission({ mode: "read" });
@@ -16,7 +17,7 @@ export async function syncConfigsFromDirectory(directoryHandle) {
   for (const config of configs) {
     config.importedAt = importedAt;
   }
-  const meta = {
+  const meta: SyncMeta = {
     key: "sync",
     lastSyncAt: importedAt,
     folderName: directoryHandle.name,
@@ -27,19 +28,19 @@ export async function syncConfigsFromDirectory(directoryHandle) {
   return { configs, meta };
 }
 
-async function readConfigs(directoryHandle) {
-  const files = [];
+async function readConfigs(directoryHandle: FileSystemDirectoryHandle): Promise<ImportedConfig[]> {
+  const files: FileSystemFileHandle[] = [];
   for await (const entry of directoryHandle.values()) {
     if (entry.kind === "file" && entry.name.toLowerCase().endsWith(".json")) {
       files.push(entry);
     }
   }
   files.sort((a, b) => a.name.localeCompare(b.name));
-  const configs = [];
-  const configFiles = new Map();
+  const configs: ImportedConfig[] = [];
+  const configFiles = new Map<string, string>();
   for (const entry of files) {
     const file = await entry.getFile();
-    let value;
+    let value: unknown;
     try {
       value = JSON.parse(await file.text());
     } catch (error) {
@@ -61,4 +62,4 @@ async function readConfigs(directoryHandle) {
   return configs;
 }
 
-function messageOf(error) { return error instanceof Error ? error.message : String(error); }
+function messageOf(error: unknown) { return error instanceof Error ? error.message : String(error); }

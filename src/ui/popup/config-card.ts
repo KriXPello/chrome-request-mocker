@@ -1,13 +1,34 @@
-import { inputReadiness } from "../../config/inputs.js";
-import { isValidRelativeDatetimeInput } from "../../config/datetime.js";
-import { createInputEditor, collectRawInputValues } from "./input-editor.js";
-import { storeInputDraft } from "./input-drafts.js";
-import { createRuleRow } from "./rule-row.js";
-import { formatDate } from "./format-date.js";
+import { inputReadiness } from "../../config/inputs";
+import { isValidRelativeDatetimeInput } from "../../config/datetime";
+import type { InputValues, StoredConfig, StoredRule } from "../../types";
+import { createInputEditor, collectRawInputValues, type InputControls } from "./input-editor";
+import { storeInputDraft, type RawInputValues } from "./input-drafts";
+import { createRuleRow } from "./rule-row";
+import { formatDate } from "./format-date";
 
 export const COLLAPSED_CONFIG_PREFIX = "collapsed-config:";
 
-export function createConfigCard(config, values = {}, draftValues = null, options) {
+interface ConfigCardOptions {
+  syncInProgress: boolean;
+  editingConfigId: string | null;
+  onCollapseChange: () => void;
+  onToggle: (checkbox: HTMLInputElement) => void;
+  onEditInputs: () => void;
+  onCancelInputs: () => void;
+  onSaveInputs: (controls: InputControls, inputsMissing: boolean) => void;
+  onResetTime: () => void;
+  onToggleRule: (rule: StoredRule, checkbox: HTMLInputElement) => void;
+  onSelectResponse: (rule: StoredRule, select: HTMLSelectElement) => void;
+  onViewResponse: (rule: StoredRule, responseId?: string) => void;
+  onError: (error: unknown) => void;
+}
+
+export function createConfigCard(
+  config: StoredConfig,
+  values: InputValues = {},
+  draftValues: RawInputValues | null = null,
+  options: ConfigCardOptions
+) {
   const { syncInProgress, editingConfigId, onCollapseChange, onToggle, onEditInputs,
     onCancelInputs, onSaveInputs, onResetTime, onToggleRule, onSelectResponse, onViewResponse, onError } = options;
   const oldSnapshot = (config.formatVersion ?? 0) < 3;
@@ -21,7 +42,7 @@ export function createConfigCard(config, values = {}, draftValues = null, option
   wrapper.open = localStorage.getItem(collapsedKey) !== "true";
   const summary = document.createElement("summary");
   summary.addEventListener("click", (event) => {
-    if (event.target.closest("button, input, select")) return;
+    if (event.target instanceof Element && event.target.closest("button, input, select")) return;
     event.preventDefault();
     wrapper.open = !wrapper.open;
     if (wrapper.open) {
@@ -46,6 +67,7 @@ export function createConfigCard(config, values = {}, draftValues = null, option
   summary.append(checkbox, title);
   const actions = document.createElement("span");
   actions.className = "config-header-actions";
+  let editorControls: InputControls;
   if (editingConfigId === config.id) {
     const draftIndicator = document.createElement("span");
     draftIndicator.className = "input-draft-indicator";
@@ -99,7 +121,9 @@ export function createConfigCard(config, values = {}, draftValues = null, option
     }
     actions.append(editButton);
   }
-  actions.addEventListener("click", (event) => { if (event.target.closest("button")) event.stopPropagation(); });
+  actions.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("button")) event.stopPropagation();
+  });
   summary.append(actions);
   wrapper.append(summary);
   if (oldSnapshot) {
@@ -108,12 +132,12 @@ export function createConfigCard(config, values = {}, draftValues = null, option
     warning.textContent = "Outdated snapshot — Sync required";
     wrapper.append(warning);
   }
-  let editorControls = null;
   if (editingConfigId === config.id) {
-    const draftIndicator = summary.querySelector(".input-draft-indicator");
-    const editor = createInputEditor(config, values, draftValues, (controls) => {
+    const inputs = config.inputs!;
+    const draftIndicator = summary.querySelector<HTMLElement>(".input-draft-indicator")!;
+    const editor = createInputEditor(inputs, values, draftValues, (controls) => {
       try {
-        const hasDraft = storeInputDraft(config, values, collectRawInputValues(config, controls));
+        const hasDraft = storeInputDraft(config.id, inputs, values, collectRawInputValues(inputs, controls));
         draftIndicator.hidden = !hasDraft;
         draftIndicator.textContent = "Unsaved";
         draftIndicator.classList.remove("error");
@@ -148,7 +172,7 @@ export function createConfigCard(config, values = {}, draftValues = null, option
   return wrapper;
 }
 
-function makeEditorAction(text, action, syncInProgress) {
+function makeEditorAction(text: string, action: () => void, syncInProgress: boolean) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = text;

@@ -1,7 +1,9 @@
+import type { JsonValue, TemplateNamespace, TemplatePart } from "../types";
+
 export const VARIABLE_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 
-export function parseTemplate(text, inputs, location) {
-  const parts = [];
+export function parseTemplate(text: string, inputs: TemplateNamespace | undefined, location: string): TemplatePart[] {
+  const parts: TemplatePart[] = [];
   let literal = "";
   let index = 0;
   while (index < text.length) {
@@ -36,11 +38,11 @@ export function parseTemplate(text, inputs, location) {
   return parts;
 }
 
-export function validateTemplate(text, inputs, location) {
+export function validateTemplate(text: string, inputs: TemplateNamespace | undefined, location: string): void {
   parseTemplate(text, inputs, location);
 }
 
-export function resolveQuery(text, inputs, values, location) {
+export function resolveQuery(text: string, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string): string {
   let result = "";
   for (const part of parseTemplate(text, inputs, location)) {
     if ("id" in part) {
@@ -51,7 +53,7 @@ export function resolveQuery(text, inputs, values, location) {
   }
   return result;
 }
-export function resolveValue(value, inputs, values, location) {
+export function resolveValue(value: JsonValue, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string): JsonValue {
   if (typeof value === "string") {
     return resolveString(value, inputs, values, location, true);
   }
@@ -65,7 +67,7 @@ export function resolveValue(value, inputs, values, location) {
   return value;
 }
 
-export function resolveString(text, inputs, values, location, exactTyped = false) {
+export function resolveString(text: string, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string, exactTyped = false): JsonValue {
   const parts = parseTemplate(text, inputs, location);
   if (exactTyped && parts.length === 1 && "id" in parts[0]) {
     return values[parts[0].id];

@@ -1,14 +1,20 @@
-import { sitePermissionPattern } from "../../site-access.js";
-import { notifySiteAccess } from "../runtime-config.js";
+import { sitePermissionPattern } from "../../site-access";
+import { notifySiteAccess } from "../runtime-config";
+
+interface CurrentSite {
+  tabId: number;
+  pattern: string;
+  origin: string;
+}
 
 export function initializeSiteAccess() {
-  const panel = document.querySelector("#current-site-access");
-  const name = document.querySelector("#current-site-name");
-  const status = document.querySelector("#current-site-status");
-  const note = document.querySelector("#current-site-note");
-  const grantButton = document.querySelector("#grant-current-site");
-  const reloadButton = document.querySelector("#reload-current-site");
-  let site = null;
+  const panel = document.querySelector<HTMLElement>("#current-site-access")!;
+  const name = document.querySelector<HTMLElement>("#current-site-name")!;
+  const status = document.querySelector("#current-site-status")!;
+  const note = document.querySelector<HTMLElement>("#current-site-note")!;
+  const grantButton = document.querySelector<HTMLButtonElement>("#grant-current-site")!;
+  const reloadButton = document.querySelector<HTMLButtonElement>("#reload-current-site")!;
+  let site: CurrentSite | null = null;
   let accessGranted = false;
   let interceptorInstalled = false;
   let actionInProgress = false;
@@ -21,13 +27,13 @@ export function initializeSiteAccess() {
   refreshAccess();
 
   function refreshAccess() {
-    loadAccess().catch((error) => showNote(error.message, true));
+    loadAccess().catch(showError);
   }
 
   async function loadAccess() {
     const version = ++refreshVersion;
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    let currentSite = null;
+    let currentSite: CurrentSite | null = null;
     if (tab?.id !== undefined && tab.url) {
       try {
         currentSite = { tabId: tab.id, pattern: sitePermissionPattern(tab.url), origin: new URL(tab.url).origin };
@@ -40,8 +46,8 @@ export function initializeSiteAccess() {
     let installed = false;
     if (currentSite && granted) {
       try {
-        const result = await chrome.tabs.sendMessage(currentSite.tabId, { type: "GET_INTERCEPTION_STATUS" }, { frameId: 0 });
-        installed = result?.installed === true;
+        const result: unknown = await chrome.tabs.sendMessage(currentSite.tabId, { type: "GET_INTERCEPTION_STATUS" }, { frameId: 0 });
+        installed = result !== null && typeof result === "object" && "installed" in result && result.installed === true;
       } catch {
         // A page opened before permission was granted has no bridge and needs a reload.
       }
@@ -74,11 +80,15 @@ export function initializeSiteAccess() {
     reloadButton.disabled = actionInProgress;
   }
 
-  function showNote(message, error = false) {
+  function showNote(message: string, error = false) {
     note.textContent = message;
     note.hidden = !message;
     note.classList.toggle("error", error);
     if (error) panel.hidden = false;
+  }
+
+  function showError(error: unknown) {
+    showNote(error instanceof Error ? error.message : String(error), true);
   }
 
   async function grantAccess() {
@@ -98,7 +108,7 @@ export function initializeSiteAccess() {
       await loadAccess();
       if (!interceptorInstalled) showNote("Access granted. Reload the page to enable interception.");
     } catch (error) {
-      showNote(error.message, true);
+      showError(error);
     } finally {
       actionInProgress = false;
       renderButtons();
@@ -113,7 +123,7 @@ export function initializeSiteAccess() {
       await chrome.tabs.reload(site.tabId);
       window.close();
     } catch (error) {
-      showNote(error.message, true);
+      showError(error);
     } finally {
       actionInProgress = false;
       renderButtons();

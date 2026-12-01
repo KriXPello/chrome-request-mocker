@@ -1,19 +1,20 @@
-import { getDirectoryHandle, saveDirectoryHandle, getConfigsAndSyncMeta, getLoggingSettings, setLoggingSettings } from "../../storage/db.js";
-import { syncConfigsFromDirectory } from "../../sync/sync-from-directory.js";
-import { notifyRuntimeConfig } from "../runtime-config.js";
-import { initializeSiteAccess } from "./site-access.js";
+import { getDirectoryHandle, saveDirectoryHandle, getConfigsAndSyncMeta, getLoggingSettings, setLoggingSettings } from "../../storage/db";
+import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
+import type { LoggingSettings } from "../../types";
+import { notifyRuntimeConfig } from "../runtime-config";
+import { initializeSiteAccess } from "./site-access";
 
-const folderLabel = document.querySelector("#folder");
-const lastSyncLabel = document.querySelector("#last-sync");
-const countsLabel = document.querySelector("#counts");
-const statusLabel = document.querySelector("#status");
-const chooseButton = document.querySelector("#choose");
-const syncButton = document.querySelector("#sync");
-const loggingSelect = document.querySelector("#logging-mode");
-const loggingResponseCheckbox = document.querySelector("#logging-response");
-let directoryHandle = null;
+const folderLabel = document.querySelector("#folder")!;
+const lastSyncLabel = document.querySelector("#last-sync")!;
+const countsLabel = document.querySelector("#counts")!;
+const statusLabel = document.querySelector("#status")!;
+const chooseButton = document.querySelector<HTMLButtonElement>("#choose")!;
+const syncButton = document.querySelector<HTMLButtonElement>("#sync")!;
+const loggingSelect = document.querySelector<HTMLSelectElement>("#logging-mode")!;
+const loggingResponseCheckbox = document.querySelector<HTMLInputElement>("#logging-response")!;
+let directoryHandle: FileSystemDirectoryHandle | null = null;
 let syncInProgress = false;
-let loggingSettings;
+let loggingSettings: LoggingSettings | undefined;
 let loggingSaveInProgress = false;
 
 chooseButton.addEventListener("click", chooseFolder);
@@ -54,9 +55,9 @@ async function chooseFolder() {
     directoryHandle = handle;
     await saveDirectoryHandle(handle);
     renderFolder();
-    await performSync();
+    await performSync(handle);
   } catch (error) {
-    if (error?.name !== "AbortError") {
+    if (!(error && typeof error === "object" && "name" in error && error.name === "AbortError")) {
       setStatus(messageOf(error), "error");
     }
   } finally {
@@ -67,7 +68,10 @@ async function chooseFolder() {
 
 async function changeLoggingSettings() {
   if (loggingSaveInProgress || loggingSettings === undefined) return;
-  const settings = { mode: loggingSelect.value, includeResponse: loggingResponseCheckbox.checked };
+  const settings: LoggingSettings = {
+    mode: loggingSelect.value as LoggingSettings["mode"],
+    includeResponse: loggingResponseCheckbox.checked
+  };
   loggingSaveInProgress = true;
   setButtonState();
   try {
@@ -97,16 +101,16 @@ async function syncFromFolder() {
   syncInProgress = true;
   setButtonState();
   try {
-    await performSync();
+    await performSync(directoryHandle);
   } finally {
     syncInProgress = false;
     setButtonState();
   }
 }
 
-async function performSync() {
+async function performSync(handle: FileSystemDirectoryHandle) {
   try {
-    await syncConfigsFromDirectory(directoryHandle);
+    await syncConfigsFromDirectory(handle);
     await notifyRuntimeConfig();
     await renderMeta();
     setStatus("Synced successfully.", "ok");
@@ -134,14 +138,14 @@ function setButtonState() {
   chooseButton.disabled = syncInProgress;
   syncButton.disabled = syncInProgress || !directoryHandle;
   loggingSelect.disabled = loggingSaveInProgress || loggingSettings === undefined;
-  loggingResponseCheckbox.disabled = loggingSelect.disabled || loggingSettings.mode === "off";
+  loggingResponseCheckbox.disabled = loggingSelect.disabled || loggingSettings?.mode === "off";
 }
 
-function setStatus(text, kind) {
+function setStatus(text: string, kind: "" | "ok" | "error") {
   statusLabel.textContent = text;
   statusLabel.className = kind || "";
 }
 
-function messageOf(error) {
+function messageOf(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }

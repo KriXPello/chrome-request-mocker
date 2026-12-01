@@ -1,6 +1,7 @@
-import { datetimeInputAsRaw, isValidDatetimeInput, isValidRelativeDatetimeInput, relativeDatetimeValue, formatDatetimeInput } from "../../config/datetime.js";
+import { datetimeInputAsRaw, isValidDatetimeInput, isValidRelativeDatetimeInput, relativeDatetimeValue, formatDatetimeInput } from "../../config/datetime";
+import type { DatetimeFormat, InputValue } from "../../types";
 
-export function createDatetimeControl(raw, savedValue, name) {
+export function createDatetimeControl(raw: string, savedValue: InputValue | undefined, name: string) {
   const element = document.createElement("div");
   element.className = "datetime-control";
   const date = document.createElement("input");
@@ -21,7 +22,7 @@ export function createDatetimeControl(raw, savedValue, name) {
   return {
     element,
     getRawValue,
-    setRawValue: (raw) => { date.value = raw; },
+    setRawValue: (raw: string) => { date.value = raw; },
     getValue() {
       if (date.validity.badInput) throw new Error(`${name}: enter a valid date and time.`);
       if (date.value === "") return undefined;
@@ -33,7 +34,7 @@ export function createDatetimeControl(raw, savedValue, name) {
   };
 }
 
-export function createRelativeDatetimeControl(raw, savedValue, name, format) {
+export function createRelativeDatetimeControl(raw: string, savedValue: InputValue | undefined, name: string, format?: DatetimeFormat) {
   const element = document.createElement("div");
   element.className = "datetime-control";
   const offsetRow = document.createElement("div");
@@ -60,8 +61,8 @@ export function createRelativeDatetimeControl(raw, savedValue, name, format) {
   return {
     element,
     getRawValue: () => offset.value,
-    setRawValue: (raw) => { offset.value = raw; },
-    getValue(now) {
+    setRawValue: (raw: string) => { offset.value = raw; },
+    getValue(now: number) {
       if (offset.validity.badInput || offset.value === "" || !Number.isFinite(Number(offset.value))) {
         throw new Error(`${name}: enter a valid offset in seconds.`);
       }
