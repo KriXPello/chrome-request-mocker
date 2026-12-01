@@ -18,6 +18,7 @@ export type TemplateNamespace = Record<string, unknown>;
 export type TemplatePart = { literal: string } | { id: string };
 export type Delay = number | { min: number; max: number };
 export type Conditions = Record<string, string[]>[];
+export type NonEmptyArray<T> = [T, ...T[]];
 export interface MockResponse {
   id?: string;
   name?: string;
@@ -35,13 +36,12 @@ interface RuleBase {
   pattern: string;
   methods?: string[];
   delay: Delay;
-  query?: Conditions;
   queryMap?: Record<string, string>;
-  routes?: Route[];
 }
 export type Rule = RuleBase & (
-  | { response: MockResponse; responses?: never }
-  | { responses: ResponseVariant[]; response?: never }
+  | { response: MockResponse; responses?: never; query?: Conditions; routes?: never }
+  | { responses: NonEmptyArray<ResponseVariant>; response?: never; query?: Conditions; routes?: never }
+  | { responses: NonEmptyArray<ResponseVariant>; response?: never; query?: never; routes: NonEmptyArray<Route> }
 );
 export interface Config {
   id: string;

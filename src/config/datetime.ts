@@ -1,7 +1,5 @@
 import type { DatetimeFormat, RelativeDatetimeValue } from "../types";
 
-export const DATETIME_FORMATS = new Set(["iso", "timestamp-ms", "timestamp-s"]);
-
 export function relativeDatetimeValue(offsetSeconds: number, now: number): string {
   const date = new Date(now + offsetSeconds * 1000);
   if (!Number.isFinite(offsetSeconds) || !Number.isFinite(date.getTime())) {

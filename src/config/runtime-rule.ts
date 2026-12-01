@@ -1,6 +1,7 @@
 import { formatDatetimeInput } from "./datetime";
 import { compilePattern, getPatternParams } from "./url-pattern";
 import { parseTemplate } from "./templates";
+import { isValidHttpText } from "./http";
 import type { Conditions, InputDescriptors, JsonValue, ReadyInputValues, ResolvedRule, Rule, TemplatePart, ValueTemplate } from "../types";
 
 // Callers establish input readiness before preparing an active rule.
@@ -60,7 +61,7 @@ export function resolveRuntimeRule(rule: Rule, descriptors: InputDescriptors, in
     }
     return value;
   };
-  resolved.query = prepareConditions(rule.query, ["query"]);
+  if (rule.query) resolved.query = prepareConditions(rule.query, ["query"]);
   resolved.routes?.forEach((route, index) => {
     route.query = prepareConditions(rule.routes![index].query, ["routes", index, "query"]);
     route.params = prepareConditions(rule.routes![index].params, ["routes", index, "params"]);
@@ -76,11 +77,4 @@ export function resolveRuntimeRule(rule: Rule, descriptors: InputDescriptors, in
   });
   if (valueTemplates.length) resolved.valueTemplates = valueTemplates;
   return resolved;
-}
-
-function isValidHttpText(value: string): boolean {
-  return [...value].every((char) => {
-    const code = char.charCodeAt(0);
-    return code === 9 || (code >= 32 && code <= 126) || (code >= 128 && code <= 255);
-  });
 }
