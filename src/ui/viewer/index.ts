@@ -1,8 +1,12 @@
+import CodeMirror from "codemirror";
+import "codemirror/mode/javascript/javascript";
+import "codemirror/addon/fold/foldcode";
+import "codemirror/addon/fold/brace-fold";
+import "codemirror/addon/fold/foldgutter";
 import { getConfigsAndSyncMeta } from "../../storage/db";
 import type { MockResponse, StoredConfig, StoredRule } from "../../types";
 import { createMethodIndicator } from "../controls/method-indicator";
 import { createRoutingDetails } from "../controls/rule-details";
-import type { CodeMirrorEditor } from "./codemirror";
 import { initializeSidebarResize } from "./sidebar-resize";
 
 interface SelectedResponse {
@@ -26,7 +30,7 @@ const openConfigs = new Set<string>();
 let configs: StoredConfig[] = [];
 let selection = readSelection();
 let current: SelectedResponse | null = null;
-let editor: CodeMirrorEditor | null = null;
+let editor: CodeMirror.Editor | null = null;
 let displayedRule: StoredRule | null = null;
 
 initializeSidebarResize({
@@ -55,13 +59,13 @@ window.addEventListener("hashchange", () => {
 document.querySelector("#fold-all")!.addEventListener("click", () => {
   const activeEditor = editor!;
   activeEditor.operation(() => {
-    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, null, "fold");
+    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, undefined, "fold");
   });
 });
 document.querySelector("#unfold-all")!.addEventListener("click", () => {
   const activeEditor = editor!;
   activeEditor.operation(() => {
-    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, null, "unfold");
+    for (let line = 0; line < activeEditor.lineCount(); line++) activeEditor.foldCode({ line, ch: 0 }, undefined, "unfold");
   });
 });
 copyButton.addEventListener("click", async () => {
@@ -294,7 +298,7 @@ function renderResponse() {
   document.querySelector("#response-delay")!.textContent = delayText;
   responseHeaders.textContent = JSON.stringify(response.headers, null, 2);
   if (!editor) {
-    editor = window.CodeMirror(document.querySelector<HTMLElement>("#editor")!, {
+    editor = CodeMirror(document.querySelector<HTMLElement>("#editor")!, {
       mode: "application/json",
       readOnly: true,
       lineNumbers: true,

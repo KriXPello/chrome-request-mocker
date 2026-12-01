@@ -103,7 +103,7 @@ export default defineConfig([
       module: true
     },
     performance: {
-      assetFilter: (filename) => !filename.startsWith("vendor/") && /\.(js|css)$/.test(filename)
+      assetFilter: (filename) => /\.(js|css)$/.test(filename)
     },
     plugins: [
       ...pages.map(({ name }) => new rspack.HtmlRspackPlugin({
@@ -114,7 +114,8 @@ export default defineConfig([
       })),
       new rspack.CopyRspackPlugin({
         patterns: [
-          { from: "public", to: ".", info: { minimized: true } }
+          { from: "public", to: ".", info: { minimized: true } },
+          { from: "node_modules/codemirror/LICENSE", to: "licenses/codemirror.txt" }
         ]
       })
     ]

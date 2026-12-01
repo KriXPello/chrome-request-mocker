@@ -9,7 +9,7 @@ dist/
   content/
   ui/
   icons/
-  vendor/
+  licenses/
 ```
 
 ## Build
@@ -25,7 +25,11 @@ Use Node.js 22.18 or newer and install dependencies with `npm ci`.
 
 - `background`: a self-contained ES module for the service worker, targeting Web Workers.
 - `content`: two standalone classic scripts with no shared runtime or additional chunks.
-- `ui`: popup, settings and viewer ES modules, extracted CSS and generated HTML. This compilation also copies `public/`, including the manifest, icons and vendored CodeMirror.
+- `ui`: popup, settings and viewer ES modules, extracted CSS and generated HTML.
+
+The UI compilation also copies static assets from `public/` to the output root.
+
+Third-party license files are copied from installed packages to `dist/licenses/` using explicit rules in `CopyRspackPlugin`. Add a copy rule for each additional license that needs to be distributed.
 
 Source maps use separate files, without `eval`, to work with the extension's Content Security Policy. Output is cleaned once before starting the compilations so they do not delete each other's files.
 
@@ -81,7 +85,6 @@ src/
       styles.css
       index.ts              Read-only response browsing and local variant selection
       sidebar-resize.ts     Pointer and keyboard resizing of the rule navigation
-      codemirror.d.ts       Types for the vendored editor API used by the viewer
     controls/
       datetime-control.ts   Shared date/time input controls
       method-indicator.ts   Shared HTTP method indicator
@@ -92,7 +95,7 @@ src/
 
 `public/manifest.json` defines extension entry points relative to the output root. `public/icons/` contains the extension icons.
 
-`public/vendor/codemirror/` contains a pinned CodeMirror 5 distribution, its MIT license and source information. Rspack copies it unchanged into `dist/vendor/codemirror/`. Only the response viewer loads it, through local script and stylesheet tags.
+The response viewer imports CodeMirror 5 and its JSON mode, folding addons and styles from the pinned `codemirror` npm dependency. Rspack bundles them into the viewer's JavaScript and CSS; no runtime network access is needed. `@types/codemirror` supplies the editor types. The package's MIT license is copied to `dist/licenses/codemirror.txt`.
 
 ## Data flow
 
