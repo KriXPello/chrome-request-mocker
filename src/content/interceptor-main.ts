@@ -1,30 +1,18 @@
-import { isValidHttpText } from "../config/http";
+import { matchRule, prepareRule, urlForMatching } from "./matching";
+import { prepareJsonResponse } from "./json-response";
+import type { MatchRequest, PreparedRule } from "./matching";
+import type { PreparedJsonResponse } from "./json-response";
 import type {
   BridgeMessage,
-  Conditions,
-  Delay,
   JsonValue,
   MockResponse,
-  RuntimeConfig,
-  RuntimeRule
+  RuntimeConfig
 } from "../types";
-
-type PreparedRule = RuntimeRule & {
-  matcher: RegExp;
-}
 
 interface PreparedConfig extends Omit<RuntimeConfig, "rules"> {
   rules: PreparedRule[];
 }
 
-interface MatchedRule extends Omit<PreparedRule, "response" | "delay"> {
-  response: MockResponse;
-  delay: number;
-  configuredDelay: Delay;
-}
-
-type PathParams = Record<string, string>;
-type CaptureValues = Record<string, string | string[] | undefined>;
 type ResponseConfig = Pick<MockResponse, "body" | "headers" | "status" | "statusText">;
 type RequestOutcome = "request" | "response" | "abort" | "timeout";
 type CompletionOutcome = Exclude<RequestOutcome, "request">;
@@ -34,7 +22,7 @@ interface MockRequest {
   transport: "fetch" | "XHR";
   method: string;
   url: string;
-  rule: MatchedRule;
+  rule: PreparedJsonResponse;
 }
 
 interface RequestLogDetails {
@@ -179,42 +167,13 @@ interface XhrMetadata {
     const rules: PreparedRule[] = [];
     for (const rule of config.rules) {
       try {
-        rules.push({
-          ...rule,
-          matcher: rule.matcherSource ? new RegExp(rule.matcherSource) : globToRegExp(rule.pattern)
-        });
+        rules.push(prepareRule(rule));
       } catch (error) {
         console.warn(`[Chrome Request Mocker] Invalid pattern ${JSON.stringify(rule.pattern)}:`, error);
       }
     }
 
     return { rules, logging };
-  }
-
-  function globToRegExp(glob: string) {
-    let source = "^";
-    const special = new Set(["\\", "^", "$", ".", "+", "(", ")", "[", "]", "{", "}", "|"]);
-
-    for (let index = 0; index < glob.length; index += 1) {
-      const char = glob[index];
-      if (char === "*") {
-        if (glob[index + 1] === "*") {
-          source += "[\\s\\S]*";
-          index += 1;
-        } else {
-          source += "[^/]*";
-        }
-      } else if (char === "?") {
-        source += "[^/]";
-      } else if (special.has(char)) {
-        source += `\\${char}`;
-      } else {
-        source += char;
-      }
-    }
-
-    source += "$";
-    return new RegExp(source);
   }
 
   function absoluteUrl(input: RequestInfo | URL) {
@@ -228,160 +187,18 @@ interface XhrMetadata {
     }
   }
 
-  function urlForMatching(url: string) {
-    try {
-      const parsed = new URL(url);
-      parsed.search = "";
-      parsed.hash = "";
-      return parsed.href;
-    } catch {
-      return url;
-    }
-  }
-
-  function matchingRule(
-    config: PreparedConfig | null,
-    matchingUrl: string,
-    method: string,
-    requestUrl: string
-  ): MatchedRule | null {
-    if (!config) {
-      return null;
-    }
-
-    for (const rule of config.rules) {
-      if (rule.methods && !rule.methods.includes(method)) continue;
-      const match = rule.matcher.exec(matchingUrl);
-      if (!match) continue;
-      const params: PathParams = Object.create(null);
-      for (const [index, name] of (rule.patternParams || []).entries()) {
-        const value = match[index + 1];
-        try {
-          params[name] = decodeURIComponent(value);
-        } catch {
-          params[name] = value;
-        }
-      }
-      let resolvedRule;
+  function findMockResponse(config: PreparedConfig | null, request: MatchRequest): PreparedJsonResponse | null {
+    for (const rule of config?.rules ?? []) {
       try {
-        const values: CaptureValues = { ...params };
-        if (rule.queryMap) {
-          const query = new URL(requestUrl).searchParams;
-          for (const [parameter, name] of Object.entries(rule.queryMap)) {
-            const captured = query.getAll(parameter);
-            Object.defineProperty(values, name, {
-              value: captured.length > 1 ? captured : (captured[0] ?? ""),
-              enumerable: true
-            });
-          }
-        }
-        resolvedRule = resolveCapturedValues(rule, values);
+        const match = matchRule(rule, request);
+        if (!match) continue;
+        const response = prepareJsonResponse(match);
+        if (response) return response;
       } catch (error) {
         console.warn(`[Chrome Request Mocker] Skipping ${rule.configId}/${rule.id}:`, error);
-        continue;
-      }
-      if (queryMatches(resolvedRule.query, requestUrl)) {
-        const response = routedResponse(resolvedRule, requestUrl, params);
-        if (response) {
-          const headersValid = Object.values(response.headers).every(isValidHttpText);
-          if (!headersValid) {
-            console.warn(`[Chrome Request Mocker] Skipping ${rule.configId}/${rule.id}: invalid resolved HTTP header value.`);
-            continue;
-          }
-          const configuredDelay = response.delay ?? resolvedRule.delay;
-          let delay = configuredDelay;
-          if (typeof delay === "object") {
-            delay = delay.min + Math.random() * (delay.max - delay.min);
-          }
-          return { ...resolvedRule, response, delay, configuredDelay };
-        }
-      }
-    }
-
-    return null;
-  }
-
-  function resolveCapturedValues(rule: PreparedRule, values: CaptureValues) {
-    if (!rule.valueTemplates) return rule;
-    const resolved = structuredClone(rule);
-    for (const template of rule.valueTemplates) {
-      let value: CaptureValues[string] = "";
-      for (const part of template.parts) {
-        if ("id" in part) {
-          let captured = String(values[part.id]);
-          if (template.query) captured = captured.replace(/[\\*?+]/g, "\\$&");
-          value += captured;
-        } else {
-          value += part.literal;
-        }
-      }
-      if (template.exactTyped && template.parts.length === 1 && "id" in template.parts[0]) {
-        value = values[template.parts[0].id];
-      }
-      let target: object = resolved;
-      // Runtime templates record paths through the rule's objects and arrays to the templated value.
-      for (const key of template.path.slice(0, -1)) target = (target as Record<string | number, object>)[key];
-      Object.defineProperty(target, template.path[template.path.length - 1], {
-        value,
-        enumerable: true,
-        configurable: true,
-        writable: true
-      });
-    }
-    return resolved;
-  }
-
-  function queryMatches(query: Conditions | undefined, requestUrl: string) {
-    if (!query) return true;
-    let parsed;
-    try { parsed = new URL(requestUrl); } catch { return false; }
-    return conditionsMatch(query, (name) => parsed.searchParams.getAll(name));
-  }
-
-  function conditionsMatch(conditions: Conditions | undefined, valuesForName: (name: string) => string[]) {
-    if (!conditions) return true;
-    return conditions.some((alternative) => Object.entries(alternative).every(([name, patterns]) => {
-      const values = valuesForName(name);
-      return values.length > 0 && values.some((value) => patterns.some((pattern) => queryGlobMatches(pattern, value)));
-    }));
-  }
-
-  function routedResponse(rule: PreparedRule, requestUrl: string, params: PathParams) {
-    if (!Array.isArray(rule.routes)) return rule.response;
-    for (const route of rule.routes) {
-      if (queryMatches(route.query, requestUrl) && conditionsMatch(route.params, (name) => {
-        if (Object.hasOwn(params, name)) return [params[name]];
-        return [];
-      })) {
-        // Config normalization only permits routes alongside a responses array.
-        return rule.responses!.find((response) => response.id === route.responseId) || null;
       }
     }
     return null;
-  }
-
-  function queryGlobMatches(pattern: string, value: string) {
-    let source = "^";
-    for (let index = 0; index < pattern.length; index += 1) {
-      const char = pattern[index];
-      if (char === "\\") {
-        source += escapeRegExp(pattern[index + 1]);
-        index += 1;
-      } else if (char === "*") {
-        source += "[\\s\\S]*";
-      } else if (char === "?") {
-        source += "[\\s\\S]?";
-      } else if (char === "+") {
-        source += "[\\s\\S]+";
-      } else {
-        source += escapeRegExp(char);
-      }
-    }
-    return new RegExp(`${source}$`, "u").test(value);
-  }
-
-  function escapeRegExp(value: string) {
-    return value.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
   }
 
   function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -417,7 +234,7 @@ interface XhrMetadata {
     return new DOMException("The operation was aborted.", "AbortError");
   }
 
-  function responseForRule(rule: MatchedRule): ResponseConfig {
+  function responseForRule(rule: PreparedJsonResponse): ResponseConfig {
     const response = rule.response;
     return {
       body: response.body,
@@ -427,7 +244,7 @@ interface XhrMetadata {
     };
   }
 
-  function beginMockRequest(transport: MockRequest["transport"], method: string, url: string, rule: MatchedRule) {
+  function beginMockRequest(transport: MockRequest["transport"], method: string, url: string, rule: PreparedJsonResponse) {
     const request = { id: ++nextRequestId, transport, method, url, rule };
     logMockRequest(request, "request");
     return request;
@@ -525,7 +342,7 @@ interface XhrMetadata {
       const config = configLoaded ? preparedConfig : await configReady;
       const url = absoluteUrl(input);
       const method = effectiveFetchMethod(input, init);
-      const rule = matchingRule(config, urlForMatching(url), method, url);
+      const rule = findMockResponse(config, { method, url, matchingUrl: urlForMatching(url) });
 
       if (!rule) {
         // Use the wrapper's call tuple without dropping extra arguments or filling in omitted ones.
@@ -655,7 +472,7 @@ interface XhrMetadata {
           );
         }
 
-        const rule = matchingRule(preparedConfig, meta.matchingUrl, meta.method, meta.url);
+        const rule = findMockResponse(preparedConfig, meta);
         if (!rule) {
           meta.delegated = true;
           return nativeSend.call(xhr, body);
@@ -678,7 +495,7 @@ interface XhrMetadata {
           return;
         }
 
-        const rule = matchingRule(config, meta.matchingUrl, meta.method, meta.url);
+        const rule = findMockResponse(config, meta);
         if (!rule) {
           meta.delegated = true;
           nativeSend.call(xhr, body);
@@ -717,7 +534,7 @@ interface XhrMetadata {
       return undefined;
     };
 
-    function beginMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: MatchedRule) {
+    function beginMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: PreparedJsonResponse) {
       meta.mocked = true;
       meta.request = beginMockRequest("XHR", meta.method, meta.url, rule);
       meta.state = makeMockState(xhr, meta.url, responseForRule(rule), meta.method);
@@ -752,7 +569,7 @@ interface XhrMetadata {
       }, rule.delay);
     }
 
-    function completeMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: MatchedRule) {
+    function completeMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: PreparedJsonResponse) {
       if (!meta.state) {
         meta.state = makeMockState(xhr, meta.url, responseForRule(rule), meta.method);
         installMockProperties(xhr, meta.state);
