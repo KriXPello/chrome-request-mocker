@@ -81,7 +81,8 @@ jobs:
           asset="chrome-request-mocker-$VERSION.zip"
           releases="$(gh api --paginate --slurp "repos/$GH_REPO/releases")"
           published_tags="$(jq -r '.[][] | select(.draft == false and .prerelease == false) | .tag_name' <<< "$releases")"
-          highest="$(printf '%s\n' "$published_tags" "v$VERSION" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          sorted_tags="$(printf '%s\n' "$published_tags" "v$VERSION" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vu)"
+          highest="$(tail -1 <<< "$sorted_tags")"
           latest=false
           if [[ "$highest" == "v$VERSION" ]]; then
             latest=true
@@ -95,10 +96,15 @@ jobs:
               gh release edit "v$VERSION" --draft=false --latest="$latest"
             fi
           else
+            previous_tag="$(awk -v current="v$VERSION" '$0 == current { print previous; exit } { previous = $0 }' <<< "$sorted_tags")"
+            notes=(--notes "Initial stable release.")
+            if [[ -n "$previous_tag" ]]; then
+              notes=(--generate-notes --notes-start-tag "$previous_tag")
+            fi
             gh release create "v$VERSION" \
               "$RUNNER_TEMP/$asset" \
               --verify-tag \
               --title "v$VERSION" \
-              --generate-notes \
+              "${notes[@]}" \
               --latest="$latest"
           fi
