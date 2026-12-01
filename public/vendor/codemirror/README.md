@@ -16,4 +16,4 @@ Copied upstream files, retaining paths and content verbatim:
 - `addon/fold/foldgutter.css`
 - `addon/fold/brace-fold.js`
 
-The JavaScript mode also provides JSON highlighting. These files support the response viewer's read-only JSON display and code folding, with no build step or runtime network access.
+The JavaScript mode also provides JSON highlighting. These files support the response viewer's read-only JSON display and code folding. Rspack copies the vendored files unchanged into the build; the viewer loads them locally without runtime network access.

@@ -1,8 +1,8 @@
 import { getGrantedSites } from "../site-access.js";
 
 const SCRIPTS = [
-  { id: "local-mock-interceptor", js: ["src/content/interceptor-main.js"], world: "MAIN" },
-  { id: "local-mock-bridge", js: ["src/content/bridge.js"], world: "ISOLATED" }
+  { id: "local-mock-interceptor", js: ["content/interceptor-main.js"], world: "MAIN" },
+  { id: "local-mock-bridge", js: ["content/bridge.js"], world: "ISOLATED" }
 ];
 
 export async function syncSiteScripts() {

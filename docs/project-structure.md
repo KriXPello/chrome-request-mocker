@@ -1,6 +1,39 @@
 # Project structure
 
-The extension uses native JavaScript modules without a build step. Load the repository root as an unpacked extension; `manifest.json` points to the entry files under `src/`.
+Rspack builds the extension into `dist/`. Load that directory as an unpacked extension. Entry points from `src/` are emitted without the `src/` prefix. Static files from `public/` are copied unchanged into the output root.
+
+```text
+dist/
+  manifest.json
+  background/
+  content/
+  ui/
+  icons/
+  vendor/
+```
+
+## Build
+
+Use Node.js 22.18 or newer and install dependencies with `npm ci`.
+
+- `npm run build` checks types, clears `dist/` and builds in production mode.
+- `npm run dev` clears `dist/`, builds in development mode and watches source changes. Restart it after changing the Rspack configuration.
+- `npm run typecheck` checks TypeScript files.
+- `npm run clean` removes `dist/`.
+
+`rspack.config.ts` defines three compilations:
+
+- `background`: a self-contained ES module for the service worker, targeting Web Workers.
+- `content`: two standalone classic scripts with no shared runtime or additional chunks.
+- `ui`: popup, settings and viewer ES modules, extracted CSS and generated HTML. This compilation also copies `public/`, including the manifest, icons and vendored CodeMirror.
+
+Source maps use separate files, without `eval`, to work with the extension's Content Security Policy. Output is cleaned once before starting the compilations so they do not delete each other's files.
+
+TypeScript is transpiled with Rspack's built-in SWC loader. `tsconfig.json` supplies strict settings and Chrome/DOM types for extension sources; `tsconfig.node.json` checks the build configuration and scripts with Node types. Existing JavaScript is accepted with `allowJs`, but `checkJs` is disabled. JavaScript sources have not been migrated to TypeScript.
+
+`.github/workflows/build.yml` checks pull requests and uploads `dist/` as an artifact. `.github/workflows/release.yml` runs manually on the default branch. `scripts/bump-version.ts` increments the manifest version and synchronizes package metadata before the release build. After a successful build, the workflow commits and tags the version and publishes the packaged extension.
+
+## Sources
 
 ```text
 src/
@@ -53,7 +86,9 @@ src/
       rule-details.css      Shared routing and condition styles
 ```
 
-`vendor/codemirror/` contains a pinned CodeMirror 5 distribution, its MIT license and source information. Only the response viewer loads it, through local script and stylesheet tags; no package installation or build is required.
+`public/manifest.json` defines extension entry points relative to the output root. `public/icons/` contains the extension icons.
+
+`public/vendor/codemirror/` contains a pinned CodeMirror 5 distribution, its MIT license and source information. Rspack copies it unchanged into `dist/vendor/codemirror/`. Only the response viewer loads it, through local script and stylesheet tags.
 
 ## Data flow
 
@@ -69,7 +104,7 @@ Config processing is independent of the UI. The popup entry module owns interact
 
 The database module keeps snapshot replacement and preservation of local state together because they must be atomic. Moving files does not change the IndexedDB name, schema version, config format or local storage keys.
 
-The content scripts remain standalone classic scripts, registered dynamically through `chrome.scripting`. They do not import the extension's JavaScript modules. The bridge runs in the isolated world; the interceptor runs in the page's main world. Chrome permissions are the source of truth for site access; no separate allowlist is persisted.
+The content scripts are bundled as standalone classic scripts, registered dynamically through `chrome.scripting`. They do not load other bundles at runtime. The bridge runs in the isolated world; the interceptor runs in the page's main world. Chrome permissions are the source of truth for site access; no separate allowlist is persisted.
 
 The response viewer reads the last synced snapshot from IndexedDB. Its rule and response selection lives in the page URL, not in the database; browsing variants never changes the response used for interception. Bodies and headers retain template placeholders. Reloading the snapshot reads saved data again but does not synchronize the config folder.
 

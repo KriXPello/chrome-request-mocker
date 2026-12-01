@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: Version increment
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Require the default branch
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run releases from the default branch: $DEFAULT_BRANCH"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Increment version
+        id: version
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          version="$(node scripts/bump-version.ts "$RELEASE_TYPE")"
+          if git show-ref --verify --quiet "refs/tags/v$version"; then
+            if [[ "$(git rev-parse "v$version^")" != "$GITHUB_SHA" ]] || ! git diff --quiet "v$version" --; then
+              echo "::error::Tag v$version already exists for a different release"
+              exit 1
+            fi
+            echo "tag_exists=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm run build
+      - name: Package extension
+        working-directory: dist
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: zip -r "$RUNNER_TEMP/chrome-request-mocker-$VERSION.zip" .
+      - name: Commit and tag version
+        if: steps.version.outputs.tag_exists != 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/manifest.json package.json package-lock.json
+          git commit -m "chore: release v$VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin "HEAD:refs/heads/$DEFAULT_BRANCH" "refs/tags/v$VERSION"
+      - name: Publish release
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          asset="chrome-request-mocker-$VERSION.zip"
+          releases="$(gh api --paginate --slurp "repos/$GH_REPO/releases")"
+          published_tags="$(jq -r '.[][] | select(.draft == false and .prerelease == false) | .tag_name' <<< "$releases")"
+          highest="$(printf '%s\n' "$published_tags" "v$VERSION" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
+          latest=false
+          if [[ "$highest" == "v$VERSION" ]]; then
+            latest=true
+          fi
+          release="$(jq -c --arg tag "v$VERSION" '.[][] | select(.tag_name == $tag)' <<< "$releases")"
+          if [[ -n "$release" ]]; then
+            if ! jq -e --arg name "$asset" '.assets | any(.name == $name and .state == "uploaded")' <<< "$release" > /dev/null; then
+              gh release upload "v$VERSION" "$RUNNER_TEMP/$asset" --clobber
+            fi
+            if jq -e '.draft' <<< "$release" > /dev/null; then
+              gh release edit "v$VERSION" --draft=false --latest="$latest"
+            fi
+          else
+            gh release create "v$VERSION" \
+              "$RUNNER_TEMP/$asset" \
+              --verify-tag \
+              --title "v$VERSION" \
+              --generate-notes \
+              --latest="$latest"
+          fi

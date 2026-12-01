@@ -180,7 +180,7 @@ async function openResponseViewer(config, rule, responseId = rule.selectedRespon
   const selection = new URLSearchParams({ config: config.id, rule: rule.id });
   if (responseId) selection.set("response", responseId);
   try {
-    await chrome.tabs.create({ url: `${chrome.runtime.getURL("src/ui/viewer/index.html")}#${selection}` });
+    await chrome.tabs.create({ url: `${chrome.runtime.getURL("ui/viewer/index.html")}#${selection}` });
   } catch (error) {
     showError(error);
   }
