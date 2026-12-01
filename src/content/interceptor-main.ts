@@ -1,3 +1,4 @@
+import { BRIDGE_SOURCE, parseBridgeMessage } from "./bridge-messages";
 import { matchRule, prepareRule, urlForMatching } from "./matching";
 import { prepareJsonResponse } from "./json-response";
 import type { MatchRequest, PreparedRule } from "./matching";
@@ -64,7 +65,6 @@ interface XhrMetadata {
 
 (() => {
   const INSTALL_FLAG = "__LOCAL_MOCK_EXTENSION_INSTALLED__";
-  const SOURCE = "__LOCAL_MOCK_EXTENSION_V1__";
   const CONFIG_TIMEOUT_MS = 5000;
 
   const pageWindow: Window & { [INSTALL_FLAG]?: true } = window;
@@ -97,13 +97,13 @@ interface XhrMetadata {
 
   window.addEventListener("message", onBridgeMessage);
 
-  function onBridgeMessage(event: MessageEvent<BridgeMessage | null | undefined>) {
+  function onBridgeMessage(event: MessageEvent<unknown>) {
     if (event.source !== window) {
       return;
     }
 
-    const message = event.data;
-    if (!message || message.source !== SOURCE) {
+    const message = parseBridgeMessage(event.data);
+    if (!message) {
       return;
     }
     if (message.type === "BRIDGE_READY") {
@@ -112,7 +112,7 @@ interface XhrMetadata {
     }
     if (message.type === "GET_INTERCEPTION_STATUS") {
       window.postMessage({
-        source: SOURCE,
+        source: BRIDGE_SOURCE,
         type: "INTERCEPTION_STATUS",
         requestId: message.requestId,
         installed: interceptorInstalled
@@ -122,29 +122,37 @@ interface XhrMetadata {
     if (message.type !== "CONFIG") return;
 
     const payload = message.payload;
-    const revision = Number.isInteger(message.revision) ? message.revision : latestBridgeRevision + 1;
+    const revision = message.revision;
     if (revision <= latestBridgeRevision) {
       return;
     }
     latestBridgeRevision = revision;
-    if (payload?.ok) {
+    if (payload.ok) {
       if (configLoaded) {
-        applyConfig(payload.config ?? null, null, false);
+        applyConfig(payload.config, null, false);
       } else {
-        settleConfig(payload.config ?? null, null, true);
+        settleConfig(payload.config, null, true);
       }
-      window.postMessage({ source: SOURCE, type: "CONFIG_APPLIED", revision } satisfies BridgeMessage, "*");
+      window.postMessage(
+        { source: BRIDGE_SOURCE, type: "CONFIG_APPLIED", revision } satisfies BridgeMessage,
+        "*"
+      );
     } else {
       if (!configLoaded) {
-        settleConfig(null, payload?.error || "Could not load Chrome Request Mocker config.");
+        settleConfig(null, payload.error || "Could not load Chrome Request Mocker config.");
       } else {
-        console.warn(`[Chrome Request Mocker] ${payload?.error || "Could not update runtime config."}`);
+        console.warn(
+          `[Chrome Request Mocker] ${payload.error || "Could not update runtime config."}`
+        );
       }
     }
   }
 
   function announceReady() {
-    window.postMessage({ source: SOURCE, type: "INTERCEPTOR_READY" } satisfies BridgeMessage, "*");
+    window.postMessage(
+      { source: BRIDGE_SOURCE, type: "INTERCEPTOR_READY" } satisfies BridgeMessage,
+      "*"
+    );
   }
 
   function settleConfig(config: RuntimeConfig | null, error: string | null, runtimeLoaded = false) {

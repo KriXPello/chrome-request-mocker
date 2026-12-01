@@ -1,10 +1,10 @@
+import { BRIDGE_SOURCE, parseBridgeMessage } from "./bridge-messages";
 import type { BackgroundMessage, BridgeMessage, ConfigPayload, RuntimeUpdateMessage } from "../types";
 
 type InterceptionStatusRequest = { type: "GET_INTERCEPTION_STATUS" };
 type SendStatusResponse = (response: { installed: boolean }) => void;
 
 (() => {
-  const SOURCE = "__LOCAL_MOCK_EXTENSION_V1__";
   const CONFIG_ACK_TIMEOUT_MS = 5000;
   let generation = 0;
   let interceptorReady = false;
@@ -29,12 +29,16 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
     return undefined;
   });
 
-  window.postMessage({ source: SOURCE, type: "BRIDGE_READY" } satisfies BridgeMessage, "*");
+  window.postMessage(
+    { source: BRIDGE_SOURCE, type: "BRIDGE_READY" } satisfies BridgeMessage,
+    "*"
+  );
   requestConfig();
 
-  function onInterceptorMessage(event: MessageEvent<BridgeMessage | null | undefined>) {
-    const message = event.data;
-    if (event.source !== window || message?.source !== SOURCE) return;
+  function onInterceptorMessage(event: MessageEvent<unknown>) {
+    if (event.source !== window) return;
+    const message = parseBridgeMessage(event.data);
+    if (!message) return;
 
     if (message.type === "INTERCEPTOR_READY") {
       interceptorReady = true;
@@ -49,13 +53,19 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
     const requestId = crypto.randomUUID();
     const timeout = setTimeout(() => finish(false), 500);
     window.addEventListener("message", onStatus);
-    window.postMessage({ source: SOURCE, type: "GET_INTERCEPTION_STATUS", requestId } satisfies BridgeMessage, "*");
+    window.postMessage(
+      { source: BRIDGE_SOURCE, type: "GET_INTERCEPTION_STATUS", requestId } satisfies BridgeMessage,
+      "*"
+    );
 
-    function onStatus(event: MessageEvent<BridgeMessage | null | undefined>) {
-      const message = event.data;
-      if (event.source !== window || message?.source !== SOURCE || message.type !== "INTERCEPTION_STATUS"
-        || message.requestId !== requestId) return;
-      finish(message.installed === true);
+    function onStatus(event: MessageEvent<unknown>) {
+      if (event.source !== window) return;
+      const message = parseBridgeMessage(event.data);
+      if (
+        message?.type !== "INTERCEPTION_STATUS"
+        || message.requestId !== requestId
+      ) return;
+      finish(message.installed);
     }
 
     function finish(installed: boolean) {
@@ -101,7 +111,7 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
 
     window.postMessage(
       {
-        source: SOURCE,
+        source: BRIDGE_SOURCE,
         type: "CONFIG",
         revision,
         payload

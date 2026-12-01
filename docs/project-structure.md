@@ -50,12 +50,14 @@ src/
     site-access.ts          Dynamic content-script registration for granted sites
   content/
     bridge.ts               Isolated-world bridge to page scripts
+    bridge-messages.ts      Zod schemas and parsing for window messages
     interceptor-main.ts     Main-world fetch/XHR interception and request lifecycle
     matching.ts             Rule matching and path/query captures
     json-response.ts        JSON response selection, templates and delay
   config/
     normalize-config.ts     Config normalization and checks between fields
     config-schema.ts        Zod schemas for imported config structures
+    rule-schema.ts          Shared rule/response fields and rule combinations
     input-schema.ts         Zod validation and normalization of input declarations
     schema.ts               Zod setup, parsing and error paths
     http.ts                 Shared HTTP text validation
@@ -63,6 +65,7 @@ src/
     templates.ts            Template parsing and substitution
     url-pattern.ts          URL pattern parsing, captures and compilation
     runtime-rule.ts         Rule preparation with saved inputs and deferred templates
+    runtime-schema.ts       Zod validation of prepared runtime snapshots
     datetime.ts             Date/time input values and formatting
   sync/
     sync-from-directory.ts  Directory access, JSON reading and config import
