@@ -66,7 +66,7 @@ export default defineConfig([
     name: "background",
     target: ["webworker", "es2022"],
     entry: {
-      "background/index": "./src/background/index.js"
+      "background/index": "./src/background/index.ts"
     },
     output: {
       ...common.output,
@@ -78,8 +78,8 @@ export default defineConfig([
     name: "content",
     target: ["web", "es2022"],
     entry: {
-      "content/bridge": "./src/content/bridge.js",
-      "content/interceptor-main": "./src/content/interceptor-main.js"
+      "content/bridge": "./src/content/bridge.ts",
+      "content/interceptor-main": "./src/content/interceptor-main.ts"
     },
     output: {
       ...common.output,
@@ -95,7 +95,7 @@ export default defineConfig([
       [
         ...styles.map((style) => `./src/ui/controls/${style}.css`),
         `./src/ui/${name}/styles.css`,
-        `./src/ui/${name}/index.js`
+        `./src/ui/${name}/index.ts`
       ]
     ])),
     output: {

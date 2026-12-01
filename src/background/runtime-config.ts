@@ -1,14 +1,15 @@
-import { getConfigsAndSyncMeta, getConfigInputs, getLoggingSettings } from "../storage/db.js";
-import { inputsReady } from "../config/inputs.js";
-import { resolveRuntimeRule } from "../config/runtime-rule.js";
+import { getConfigsAndSyncMeta, getConfigInputs, getLoggingSettings } from "../storage/db";
+import { inputsReady } from "../config/inputs";
+import { resolveRuntimeRule } from "../config/runtime-rule";
+import type { RuntimeConfigResult, RuntimeRule, StoredConfig } from "../types";
 
-export async function loadRuntimeConfig() {
+export async function loadRuntimeConfig(): Promise<RuntimeConfigResult> {
   try {
     const [{ configs, meta }, logging] = await Promise.all([getConfigsAndSyncMeta(), getLoggingSettings()]);
     const candidates = configs.filter((config) => config.enabled && config.formatVersion === 3).sort((a, b) =>
       a.sourceFile.localeCompare(b.sourceFile));
-    const active = [];
-    const rules = [];
+    const active: StoredConfig[] = [];
+    const rules: RuntimeRule[] = [];
     for (const config of candidates) {
       const values = await getConfigInputs(config.id);
       if (!inputsReady(config.inputs, values)) continue;
@@ -20,9 +21,8 @@ export async function loadRuntimeConfig() {
             if (Array.isArray(rule.responses) && !rule.routes) {
               const selected = rule.responses.find((response) => response.id === rule.selectedResponseId)
                 || rule.responses[0];
-              runtimeSource = { ...rule, response: selected };
-              delete runtimeSource.responses;
-              delete runtimeSource.selectedResponseId;
+              const { responses, selectedResponseId, ...source } = rule;
+              runtimeSource = { ...source, response: selected };
             }
             const runtimeRule = resolveRuntimeRule(runtimeSource, config.inputs || {}, values);
             rules.push({ ...runtimeRule, responseFormatVersion: 3, configId: config.id, ruleId: rule.id });

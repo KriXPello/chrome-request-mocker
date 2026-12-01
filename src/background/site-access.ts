@@ -1,6 +1,6 @@
-import { getGrantedSites } from "../site-access.js";
+import { getGrantedSites } from "../site-access";
 
-const SCRIPTS = [
+const SCRIPTS: chrome.scripting.RegisteredContentScript[] = [
   { id: "local-mock-interceptor", js: ["content/interceptor-main.js"], world: "MAIN" },
   { id: "local-mock-bridge", js: ["content/bridge.js"], world: "ISOLATED" }
 ];
@@ -20,10 +20,10 @@ export async function syncSiteScripts() {
   }
 
   const existingIds = new Set(registered.map((script) => script.id));
-  const updates = [];
-  const additions = [];
+  const updates: chrome.scripting.RegisteredContentScript[] = [];
+  const additions: chrome.scripting.RegisteredContentScript[] = [];
   for (const script of SCRIPTS) {
-    const registration = {
+    const registration: chrome.scripting.RegisteredContentScript = {
       ...script,
       matches,
       runAt: "document_start",

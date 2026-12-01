@@ -3,7 +3,7 @@ export async function getGrantedSites() {
   return origins.filter((origin) => origin === "<all_urls>" || /^(https?|\*):\/\//.test(origin)).sort();
 }
 
-export function sitePermissionPattern(value) {
+export function sitePermissionPattern(value: string) {
   let url;
   try {
     url = new URL(value);
@@ -19,11 +19,13 @@ export function sitePermissionPattern(value) {
   return `${url.protocol}//${url.host}/*`;
 }
 
-export async function hasSiteAccess(sender) {
+export async function hasSiteAccess(sender: chrome.runtime.MessageSender) {
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.origin === "null") return false;
-  let site;
+  let site: string;
   try {
-    site = sitePermissionPattern(sender.origin || sender.url);
+    const origin = sender.origin || sender.url;
+    if (origin === undefined) return false;
+    site = sitePermissionPattern(origin);
   } catch {
     return false;
   }

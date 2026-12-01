@@ -1,12 +1,12 @@
-import { getGrantedSites, sitePermissionPattern } from "../../site-access.js";
-import { notifySiteAccess } from "../runtime-config.js";
+import { getGrantedSites, sitePermissionPattern } from "../../site-access";
+import { notifySiteAccess } from "../runtime-config";
 
-export function initializeSiteAccess(onStatus) {
-  const form = document.querySelector("#site-access-form");
-  const input = document.querySelector("#site-access-input");
-  const addButton = document.querySelector("#site-access-add");
-  const list = document.querySelector("#site-access-list");
-  const empty = document.querySelector("#site-access-empty");
+export function initializeSiteAccess(onStatus: (text: string, kind: "" | "ok" | "error") => void) {
+  const form = document.querySelector<HTMLFormElement>("#site-access-form")!;
+  const input = document.querySelector<HTMLInputElement>("#site-access-input")!;
+  const addButton = document.querySelector<HTMLButtonElement>("#site-access-add")!;
+  const list = document.querySelector("#site-access-list")!;
+  const empty = document.querySelector<HTMLElement>("#site-access-empty")!;
   let saveInProgress = false;
 
   form.addEventListener("submit", addSite);
@@ -15,7 +15,7 @@ export function initializeSiteAccess(onStatus) {
   refreshSites();
 
   function refreshSites() {
-    renderSites().catch((error) => onStatus(error.message, "error"));
+    renderSites().catch(showError);
   }
 
   async function renderSites() {
@@ -38,7 +38,7 @@ export function initializeSiteAccess(onStatus) {
     empty.hidden = sites.length > 0;
   }
 
-  function setSaveInProgress(value) {
+  function setSaveInProgress(value: boolean) {
     saveInProgress = value;
     input.disabled = value;
     addButton.disabled = value;
@@ -50,7 +50,11 @@ export function initializeSiteAccess(onStatus) {
     await renderSites();
   }
 
-  async function addSite(event) {
+  function showError(error: unknown) {
+    onStatus(error instanceof Error ? error.message : String(error), "error");
+  }
+
+  async function addSite(event: SubmitEvent) {
     event.preventDefault();
     if (saveInProgress) return;
     try {
@@ -66,13 +70,13 @@ export function initializeSiteAccess(onStatus) {
       input.value = "";
       onStatus("Site access granted. Reload the site to enable interception.", "ok");
     } catch (error) {
-      onStatus(error.message, "error");
+      showError(error);
     } finally {
       setSaveInProgress(false);
     }
   }
 
-  async function removeSite(site) {
+  async function removeSite(site: string) {
     if (saveInProgress) return;
     setSaveInProgress(true);
     try {
@@ -80,7 +84,7 @@ export function initializeSiteAccess(onStatus) {
       await applySiteAccess();
       onStatus("Site access removed. Reload open pages to remove the injected scripts completely.", "ok");
     } catch (error) {
-      onStatus(error.message, "error");
+      showError(error);
     } finally {
       setSaveInProgress(false);
     }

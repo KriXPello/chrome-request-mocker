@@ -1,34 +1,35 @@
-import { getDirectoryHandle, getConfigsAndSyncMeta, getConfigInputs, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, toggleAllConfigs } from "../../storage/db.js";
-import { inputsReady } from "../../config/inputs.js";
-import { resolveRuntimeRule } from "../../config/runtime-rule.js";
-import { syncConfigsFromDirectory } from "../../sync/sync-from-directory.js";
-import { notifyRuntimeConfig } from "../runtime-config.js";
-import { readInputDraft, cleanupInputDrafts, clearInputDraft } from "./input-drafts.js";
-import { collectInputValues } from "./input-editor.js";
-import { createConfigCard, COLLAPSED_CONFIG_PREFIX } from "./config-card.js";
-import { formatDate } from "./format-date.js";
-import { initializeSiteAccess } from "./site-access.js";
+import { getDirectoryHandle, getConfigsAndSyncMeta, getConfigInputs, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, toggleAllConfigs } from "../../storage/db";
+import { inputsReady } from "../../config/inputs";
+import { resolveRuntimeRule } from "../../config/runtime-rule";
+import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
+import type { StoredConfig, StoredRule } from "../../types";
+import { notifyRuntimeConfig } from "../runtime-config";
+import { readInputDraft, cleanupInputDrafts, clearInputDraft } from "./input-drafts";
+import { collectInputValues, type InputControls } from "./input-editor";
+import { createConfigCard, COLLAPSED_CONFIG_PREFIX } from "./config-card";
+import { formatDate } from "./format-date";
+import { initializeSiteAccess } from "./site-access";
 
-const mainElement = document.querySelector("main");
-const configsElement = document.querySelector("#configs");
-const lastSyncElement = document.querySelector("#last-sync");
-const statusElement = document.querySelector("#status");
-const syncButton = document.querySelector("#sync");
-const reorderButton = document.querySelector("#reorder");
-const toggleAllButton = document.querySelector("#toggle-all");
-const collapseAllButton = document.querySelector("#collapse-all");
-const syncStatusElement = document.querySelector("#sync-status");
+const mainElement = document.querySelector("main")!;
+const configsElement = document.querySelector("#configs")!;
+const lastSyncElement = document.querySelector("#last-sync")!;
+const statusElement = document.querySelector("#status")!;
+const syncButton = document.querySelector<HTMLButtonElement>("#sync")!;
+const reorderButton = document.querySelector<HTMLButtonElement>("#reorder")!;
+const toggleAllButton = document.querySelector<HTMLButtonElement>("#toggle-all")!;
+const collapseAllButton = document.querySelector<HTMLButtonElement>("#collapse-all")!;
+const syncStatusElement = document.querySelector<HTMLElement>("#sync-status")!;
 const SCROLL_POSITION_KEY = "popup-scroll-top";
-let directoryHandle = null;
+let directoryHandle: FileSystemDirectoryHandle | null = null;
 let syncInProgress = false;
-let editingConfigId = null;
+let editingConfigId: string | null = null;
 let inputSaveInProgress = false;
 let configOrderUpdateInProgress = false;
 let configToggleInProgress = false;
-let displayedConfigIds = [];
+let displayedConfigIds: string[] = [];
 let reorderMode = false;
 let renderVersion = 0;
-document.querySelector("#settings").addEventListener("click", () => chrome.runtime.openOptionsPage());
+document.querySelector("#settings")!.addEventListener("click", () => chrome.runtime.openOptionsPage());
 syncButton.addEventListener("click", syncFromFolder);
 reorderButton.addEventListener("click", toggleReorderMode);
 toggleAllButton.addEventListener("click", toggleConfigs);
@@ -147,10 +148,10 @@ function setInteractionState() {
     toggleAllButton.disabled = true;
     collapseAllButton.disabled = true;
   } else {
-    const configs = [...configsElement.querySelectorAll(".config")];
+    const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>(".config")];
     const readyConfigs = configs.filter((element) => element.dataset.inputsMissing === "false"
       && !element.querySelector(".snapshot-warning"));
-    const anyEnabled = readyConfigs.some((element) => element.querySelector(".config-toggle").checked);
+    const anyEnabled = readyConfigs.some((element) => element.querySelector<HTMLInputElement>(".config-toggle")!.checked);
     toggleAllButton.textContent = anyEnabled ? "Disable all" : "Enable all";
     toggleAllButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress
       || configOrderUpdateInProgress || editingConfigId !== null || readyConfigs.length === 0;
@@ -158,11 +159,11 @@ function setInteractionState() {
     collapseAllButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress
       || configOrderUpdateInProgress || editingConfigId !== null || configs.length === 0;
   }
-  configsElement.querySelectorAll(".config").forEach((configElement) => {
+  configsElement.querySelectorAll<HTMLElement>(".config").forEach((configElement) => {
     const oldSnapshot = configElement.querySelector(".snapshot-warning") !== null;
     const inputsMissing = configElement.dataset.inputsMissing === "true";
     const editor = configElement.querySelector(".input-editor");
-    configElement.querySelectorAll("input, select").forEach((control) => {
+    configElement.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select").forEach((control) => {
       control.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || oldSnapshot
         || (inputsMissing && control.classList.contains("config-toggle"))
         || (editingConfigId !== null && !editor?.contains(control));
@@ -176,7 +177,7 @@ function setInteractionState() {
   });
 }
 
-async function openResponseViewer(config, rule, responseId = rule.selectedResponseId) {
+async function openResponseViewer(config: StoredConfig, rule: StoredRule, responseId = rule.selectedResponseId) {
   const selection = new URLSearchParams({ config: config.id, rule: rule.id });
   if (responseId) selection.set("response", responseId);
   try {
@@ -186,7 +187,7 @@ async function openResponseViewer(config, rule, responseId = rule.selectedRespon
   }
 }
 
-function renderConfigOrderRow(config, index, configCount) {
+function renderConfigOrderRow(config: StoredConfig, index: number, configCount: number) {
   const row = document.createElement("div");
   row.className = "config config-order-row";
   const title = document.createElement("span");
@@ -213,7 +214,7 @@ function toggleReorderMode() {
 
 function toggleCollapsedConfigs() {
   if (collapseAllButton.disabled) return;
-  const configs = [...configsElement.querySelectorAll(".config")];
+  const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>(".config")];
   const expand = !configs.some((element) => element.open);
   for (const element of configs) {
     const key = `${COLLAPSED_CONFIG_PREFIX}${element.dataset.configId}`;
@@ -243,7 +244,7 @@ async function toggleConfigs() {
   }
 }
 
-function makeOrderAction(text, label, unavailable, action) {
+function makeOrderAction(text: string, label: string, unavailable: boolean, action: () => void) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "config-order-button";
@@ -260,7 +261,7 @@ function makeOrderAction(text, label, unavailable, action) {
   return button;
 }
 
-async function moveConfig(configId, offset) {
+async function moveConfig(configId: string, offset: number) {
   if (!reorderMode || syncInProgress || inputSaveInProgress || configToggleInProgress
     || configOrderUpdateInProgress || editingConfigId !== null) return;
   const currentIndex = displayedConfigIds.indexOf(configId);
@@ -282,7 +283,7 @@ async function moveConfig(configId, offset) {
   }
 }
 
-function cleanupCollapsedConfigs(configIds) {
+function cleanupCollapsedConfigs(configIds: ReadonlySet<string>) {
   for (let index = localStorage.length - 1; index >= 0; index -= 1) {
     const key = localStorage.key(index);
     if (key?.startsWith(COLLAPSED_CONFIG_PREFIX) && !configIds.has(key.slice(COLLAPSED_CONFIG_PREFIX.length))) {
@@ -291,7 +292,7 @@ function cleanupCollapsedConfigs(configIds) {
   }
 }
 
-async function resetTime(config) {
+async function resetTime(config: StoredConfig) {
   if (syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || editingConfigId !== null) return;
   inputSaveInProgress = true;
   setInteractionState();
@@ -307,16 +308,17 @@ async function resetTime(config) {
   }
 }
 
-async function commitInputDraft(config, controls, wasIncomplete) {
+async function commitInputDraft(config: StoredConfig, controls: InputControls, wasIncomplete: boolean) {
   if (inputSaveInProgress) return;
   inputSaveInProgress = true;
   setInteractionState();
   try {
-    const values = collectInputValues(config, controls);
-    if (inputsReady(config.inputs, values)) {
-      for (const rule of config.rules) resolveRuntimeRule(rule, config.inputs, values);
+    const inputs = config.inputs!;
+    const values = collectInputValues(inputs, controls);
+    if (inputsReady(inputs, values)) {
+      for (const rule of config.rules) resolveRuntimeRule(rule, inputs, values);
     }
-    await saveConfigInputs(config.id, config.importedAt, config.inputs, values, wasIncomplete);
+    await saveConfigInputs(config.id, config.importedAt, inputs, values, wasIncomplete);
     clearInputDraft(config.id);
     await notifyRuntimeConfig();
     editingConfigId = null;
@@ -329,9 +331,9 @@ async function commitInputDraft(config, controls, wasIncomplete) {
   }
 }
 
-async function updateResponse(config, rule, select) {
+async function updateResponse(config: StoredConfig, rule: StoredRule, select: HTMLSelectElement) {
   if (syncInProgress) return;
-  const previous = rule.selectedResponseId || rule.responses[0].id;
+  const previous = rule.selectedResponseId || rule.responses![0].id;
   const selectedResponseId = select.value;
   select.disabled = true;
   try {
@@ -346,7 +348,7 @@ async function updateResponse(config, rule, select) {
   }
 }
 
-async function updateConfig(config, checkbox) {
+async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement) {
   if (syncInProgress || configToggleInProgress) return;
   const previous = !checkbox.checked;
   configToggleInProgress = true;
@@ -363,7 +365,7 @@ async function updateConfig(config, checkbox) {
   }
 }
 
-async function updateRule(config, rule, checkbox) {
+async function updateRule(config: StoredConfig, rule: StoredRule, checkbox: HTMLInputElement) {
   if (syncInProgress) return;
   const previous = !checkbox.checked;
   checkbox.disabled = true;
@@ -378,11 +380,11 @@ async function updateRule(config, rule, checkbox) {
   }
 }
 
-function showError(error) {
+function showError(error: unknown) {
   statusElement.textContent = `Could not save setting: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-function setSyncStatus(message, kind) {
+function setSyncStatus(message: string, kind: "progress" | "success" | "error") {
   syncStatusElement.textContent = message;
   syncStatusElement.className = `sync-status ${kind}`;
   syncStatusElement.hidden = false;

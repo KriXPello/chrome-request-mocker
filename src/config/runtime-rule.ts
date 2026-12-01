@@ -1,27 +1,34 @@
-import { formatDatetimeInput } from "./datetime.js";
-import { compilePattern, getPatternParams } from "./url-pattern.js";
-import { parseTemplate } from "./templates.js";
+import { formatDatetimeInput } from "./datetime";
+import { compilePattern, getPatternParams } from "./url-pattern";
+import { parseTemplate } from "./templates";
+import type { Conditions, InputDescriptors, JsonValue, ReadyInputValues, ResolvedRule, Rule, TemplatePart, ValueTemplate } from "../types";
 
-export function resolveRuntimeRule(rule, descriptors, values) {
-  values = Object.fromEntries(Object.entries(values).map(([id, value]) => {
-    switch (descriptors[id]?.type) {
-      case "datetime": return [id, formatDatetimeInput(value, descriptors[id].format)];
-      case "relative-datetime": return [id, formatDatetimeInput(value.value, descriptors[id].format)];
+// Callers establish input readiness before preparing an active rule.
+export function resolveRuntimeRule(rule: Rule, descriptors: InputDescriptors, inputValues: ReadyInputValues): ResolvedRule {
+  const values: Record<string, JsonValue> = Object.fromEntries(Object.entries(inputValues).map(([id, value]) => {
+    const descriptor = descriptors[id];
+    switch (descriptor?.type) {
+      case "datetime": return [id, formatDatetimeInput(value as string, descriptor.format)];
+      case "relative-datetime": return [id, formatDatetimeInput((value as { value: string }).value, descriptor.format)];
       default: return [id, value];
     }
   }));
-  const resolved = structuredClone(rule);
-  resolved.matcherSource = compilePattern(rule.pattern, descriptors, values, `rule ${rule.id}.pattern`);
   const captures = getPatternParams(rule.pattern, descriptors, `rule ${rule.id}.pattern`);
-  resolved.patternParams = captures;
+  const resolved: ResolvedRule = {
+    ...structuredClone(rule),
+    matcherSource: compilePattern(rule.pattern, descriptors, values, `rule ${rule.id}.pattern`),
+    patternParams: captures
+  };
   const runtimeNames = new Set([...captures, ...Object.values(rule.queryMap || {})]);
   const namespace = { ...(descriptors || {}), ...Object.fromEntries([...runtimeNames].map((id) => [id, true])) };
-  const valueTemplates = [];
-  const prepareText = (text, path, { query = false, header = false, exactTyped = false } = {}) => {
+  const valueTemplates: ValueTemplate[] = [];
+  function prepareText(text: string, path: (string | number)[], options: { query?: boolean; header?: boolean; exactTyped?: false }): string;
+  function prepareText(text: string, path: (string | number)[], options: { exactTyped: true }): JsonValue;
+  function prepareText(text: string, path: (string | number)[], { query = false, header = false, exactTyped = false }: { query?: boolean; header?: boolean; exactTyped?: boolean } = {}): JsonValue {
     const location = `rule ${rule.id}.${path.join(".")}`;
     const parts = parseTemplate(text, namespace, location);
     if (exactTyped && parts.length === 1 && "id" in parts[0] && !runtimeNames.has(parts[0].id)) return values[parts[0].id];
-    const runtimeParts = [];
+    const runtimeParts: TemplatePart[] = [];
     let partial = "";
     for (const part of parts) {
       if ("literal" in part) {
@@ -39,12 +46,12 @@ export function resolveRuntimeRule(rule, descriptors, values) {
     if (runtimeParts.some((part) => "id" in part)) valueTemplates.push({ path, parts: runtimeParts, query, header, exactTyped });
     if (header && !isValidHttpText(partial)) throw new Error(`${location}: invalid resolved HTTP header value`);
     return partial;
-  };
-  const prepareConditions = (groups, path) => groups?.map((group, groupIndex) =>
+  }
+  const prepareConditions = (groups: Conditions | undefined, path: (string | number)[]): Conditions | undefined => groups?.map((group, groupIndex) =>
     Object.fromEntries(Object.entries(group).map(([key, patterns]) => [key,
       patterns.map((text, index) => prepareText(text, [...path, groupIndex, key, index], { query: true }))
     ])));
-  const prepareBody = (value, path) => {
+  const prepareBody = (value: JsonValue, path: (string | number)[]): JsonValue => {
     if (typeof value === "string") return prepareText(value, path, { exactTyped: true });
     if (Array.isArray(value)) return value.map((item, index) => prepareBody(item, [...path, index]));
     if (value && typeof value === "object") {
@@ -55,12 +62,12 @@ export function resolveRuntimeRule(rule, descriptors, values) {
   };
   resolved.query = prepareConditions(rule.query, ["query"]);
   resolved.routes?.forEach((route, index) => {
-    route.query = prepareConditions(rule.routes[index].query, ["routes", index, "query"]);
-    route.params = prepareConditions(rule.routes[index].params, ["routes", index, "params"]);
+    route.query = prepareConditions(rule.routes![index].query, ["routes", index, "query"]);
+    route.params = prepareConditions(rule.routes![index].params, ["routes", index, "params"]);
   });
   const responses = resolved.responses || [resolved.response];
   responses.forEach((response, index) => {
-    let path = ["response"];
+    let path: (string | number)[] = ["response"];
     if (resolved.responses) path = ["responses", index];
     response.body = prepareBody(response.body, [...path, "body"]);
     for (const [name, value] of Object.entries(response.headers)) {
@@ -71,7 +78,7 @@ export function resolveRuntimeRule(rule, descriptors, values) {
   return resolved;
 }
 
-function isValidHttpText(value) {
+function isValidHttpText(value: string): boolean {
   return [...value].every((char) => {
     const code = char.charCodeAt(0);
     return code === 9 || (code >= 32 && code <= 126) || (code >= 128 && code <= 255);

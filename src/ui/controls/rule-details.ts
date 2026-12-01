@@ -1,8 +1,14 @@
-export function createRoutingDetails(rule, { onSelectResponse } = {}) {
+import type { Conditions, ResponseVariant, Route } from "../../types";
+
+interface RoutingDetailsOptions {
+  onSelectResponse?: (responseId: string) => void;
+}
+
+export function createRoutingDetails(routes: Route[], variants: ResponseVariant[], { onSelectResponse }: RoutingDetailsOptions = {}) {
   const details = document.createElement("details");
   details.className = "rule-details route-details";
   const summary = document.createElement("summary");
-  summary.textContent = `Automatic · ${rule.routes.length} routes`;
+  summary.textContent = `Automatic · ${routes.length} routes`;
   details.append(summary);
 
   const table = document.createElement("table");
@@ -18,14 +24,14 @@ export function createRoutingDetails(rule, { onSelectResponse } = {}) {
   head.append(headRow);
   table.append(head);
 
-  const responses = new Map(rule.responses.map((response) => [response.id, response]));
+  const responses = new Map(variants.map((response) => [response.id, response]));
   const body = document.createElement("tbody");
-  for (const route of rule.routes) {
+  for (const route of routes) {
     const routeRow = document.createElement("tr");
     const conditionsCell = document.createElement("td");
     conditionsCell.className = "route-conditions";
     if (route.params || route.query) {
-      for (const [label, groups] of [["Params", route.params], ["Query", route.query]]) {
+      for (const [label, groups] of [["Params", route.params], ["Query", route.query]] as const) {
         if (!groups) continue;
         const section = document.createElement("div");
         section.className = "route-condition-section";
@@ -68,7 +74,7 @@ export function createRoutingDetails(rule, { onSelectResponse } = {}) {
   return details;
 }
 
-export function createQueryDetails(query) {
+export function createQueryDetails(query: Conditions) {
   const details = document.createElement("details");
   details.className = "rule-details query-details";
   const summary = document.createElement("summary");
@@ -81,7 +87,7 @@ export function createQueryDetails(query) {
   return details;
 }
 
-function appendConditionGroups(container, groups) {
+function appendConditionGroups(container: HTMLElement, groups: Conditions) {
   for (const [index, alternative] of groups.entries()) {
     if (index > 0) {
       const separator = document.createElement("div");
@@ -114,6 +120,6 @@ function appendConditionGroups(container, groups) {
   }
 }
 
-function displayConditionValue(value) {
+function displayConditionValue(value: string) {
   return value === "" ? '""' : value;
 }

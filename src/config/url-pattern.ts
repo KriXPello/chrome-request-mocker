@@ -1,10 +1,13 @@
-import { parseTemplate, VARIABLE_NAME_PATTERN } from "./templates.js";
+import { parseTemplate, VARIABLE_NAME_PATTERN } from "./templates";
+import type { JsonValue, TemplateNamespace, TemplatePart } from "../types";
 
-function escapeRegExp(text) {
+type PatternPart = TemplatePart | { capture: string; wildcard: boolean };
+
+function escapeRegExp(text: string): string {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 }
 
-function globSource(text) {
+function globSource(text: string): string {
   let source = "";
   for (let i = 0; i < text.length; i += 1) {
     const char = text[i];
@@ -24,7 +27,7 @@ function globSource(text) {
   return source;
 }
 
-export function compilePattern(text, inputs, values, location) {
+export function compilePattern(text: string, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string): string {
   let source = "";
   for (const part of parsePatternParts(text, inputs, location)) {
     if ("id" in part) {
@@ -39,12 +42,12 @@ export function compilePattern(text, inputs, values, location) {
   return `^${source}$`;
 }
 
-export function getPatternParams(text, inputs, location) {
+export function getPatternParams(text: string, inputs: TemplateNamespace | undefined, location: string): string[] {
   return parsePatternParts(text, inputs, location).filter((part) => "capture" in part).map((part) => part.capture);
 }
 
-function parsePatternParts(text, inputs, location) {
-  const result = [];
+function parsePatternParts(text: string, inputs: TemplateNamespace | undefined, location: string): PatternPart[] {
+  const result: PatternPart[] = [];
   const names = new Set();
   for (const part of parseTemplate(text, inputs, location)) {
     if ("id" in part) {

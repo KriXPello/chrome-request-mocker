@@ -29,7 +29,7 @@ Use Node.js 22.18 or newer and install dependencies with `npm ci`.
 
 Source maps use separate files, without `eval`, to work with the extension's Content Security Policy. Output is cleaned once before starting the compilations so they do not delete each other's files.
 
-TypeScript is transpiled with Rspack's built-in SWC loader. `tsconfig.json` supplies strict settings and Chrome/DOM types for extension sources; `tsconfig.node.json` checks the build configuration and scripts with Node types. Existing JavaScript is accepted with `allowJs`, but `checkJs` is disabled. JavaScript sources have not been migrated to TypeScript.
+All extension sources use TypeScript and are transpiled with Rspack's built-in SWC loader. `tsconfig.json` supplies Chrome/DOM types; `tsconfig.node.json` checks the build configuration and scripts with Node types.
 
 `.github/workflows/build.yml` checks pull requests and uploads `dist/` as an artifact. `.github/workflows/release.yml` runs manually on the default branch. `scripts/bump-version.ts` increments the manifest version and synchronizes package metadata before the release build. After a successful build, the workflow commits and tags the version and publishes the packaged extension.
 
@@ -37,52 +37,56 @@ TypeScript is transpiled with Rspack's built-in SWC loader. `tsconfig.json` supp
 
 ```text
 src/
-  site-access.js            Chrome permission lookup and site pattern normalization
+  types.ts                  Shared config, storage, runtime and message contracts
+  browser.d.ts              File System Access API declarations
+  site-access.ts            Chrome permission lookup and site pattern normalization
   background/
-    index.js                Service worker messaging, badge and runtime updates
-    runtime-config.js       Assembly of enabled rules with saved inputs
-    site-access.js          Dynamic content-script registration for granted sites
+    index.ts                Service worker messaging, badge and runtime updates
+    runtime-config.ts       Assembly of enabled rules with saved inputs
+    site-access.ts          Dynamic content-script registration for granted sites
   content/
-    bridge.js               Isolated-world bridge to page scripts
-    interceptor-main.js     Main-world fetch/XHR interception and request matching
+    bridge.ts               Isolated-world bridge to page scripts
+    interceptor-main.ts     Main-world fetch/XHR interception and request matching
   config/
-    normalize-config.js     Config validation and normalization
-    inputs.js               Input declarations, defaults and value readiness
-    templates.js            Template parsing and substitution
-    url-pattern.js          URL pattern parsing, captures and compilation
-    runtime-rule.js         Rule preparation with saved inputs and deferred templates
-    datetime.js             Date/time input values and formatting
+    normalize-config.ts     Config validation and normalization
+    inputs.ts               Input declarations, defaults and value readiness
+    templates.ts            Template parsing and substitution
+    url-pattern.ts          URL pattern parsing, captures and compilation
+    runtime-rule.ts         Rule preparation with saved inputs and deferred templates
+    datetime.ts             Date/time input values and formatting
+    validation.ts           Unknown-value object narrowing
   sync/
-    sync-from-directory.js  Directory access, JSON reading and config import
+    sync-from-directory.ts  Directory access, JSON reading and config import
   storage/
-    db.js                   IndexedDB and persisted config/input state
+    db.ts                   IndexedDB and persisted config/input state
   ui/
-    runtime-config.js       Runtime update notification after saving
+    runtime-config.ts       Runtime update notification after saving
     popup/
       index.html
       styles.css
-      index.js              Interaction state, loading and persistence actions
-      config-card.js        Config card rendering and collapse preferences
-      rule-row.js           Rule controls, query conditions and routes
-      input-editor.js       Input editor rendering and value collection
-      input-drafts.js       Local input drafts and raw value conversion
-      format-date.js        Sync and source modification date display
-      site-access.js        Current-site permission status, grant action and tab reload
+      index.ts              Interaction state, loading and persistence actions
+      config-card.ts        Config card rendering and collapse preferences
+      rule-row.ts           Rule controls, query conditions and routes
+      input-editor.ts       Input editor rendering and value collection
+      input-drafts.ts       Local input drafts and raw value conversion
+      format-date.ts        Sync and source modification date display
+      site-access.ts        Current-site permission status, grant action and tab reload
     settings/
       index.html
       styles.css
-      index.js              Folder selection, synchronization and logging settings
-      site-access.js        Site permission requests, removal and granted-site display
+      index.ts              Folder selection, synchronization and logging settings
+      site-access.ts        Site permission requests, removal and granted-site display
     viewer/
       index.html
       styles.css
-      index.js              Read-only response browsing and local variant selection
-      sidebar-resize.js     Pointer and keyboard resizing of the rule navigation
+      index.ts              Read-only response browsing and local variant selection
+      sidebar-resize.ts     Pointer and keyboard resizing of the rule navigation
+      codemirror.d.ts       Types for the vendored editor API used by the viewer
     controls/
-      datetime-control.js   Shared date/time input controls
-      method-indicator.js   Shared HTTP method indicator
+      datetime-control.ts   Shared date/time input controls
+      method-indicator.ts   Shared HTTP method indicator
       method-indicator.css  Method colors shared by the popup and viewer
-      rule-details.js       Shared routing tables and query condition rendering
+      rule-details.ts       Shared routing tables and query condition rendering
       rule-details.css      Shared routing and condition styles
 ```
 
@@ -92,11 +96,11 @@ src/
 
 ## Data flow
 
-1. `sync/` reads the selected folder and passes each JSON config to `config/normalize-config.js`.
-2. `storage/db.js` replaces the imported snapshot in one transaction, preserving compatible input values, enabled states, response selections and display order.
-3. `background/runtime-config.js` loads enabled configs and saved inputs, then prepares runtime rules through `config/runtime-rule.js`.
-4. The service worker registers both content scripts for Chrome's granted sites. Each `content/bridge.js` requests the runtime snapshot separately; the service worker checks the frame's site permission before returning data. Broadcasts carry only invalidation notifications.
-5. `content/interceptor-main.js` matches requests, substitutes path/query variables, selects routed responses and returns mocks through fetch/XHR.
+1. `sync/` reads the selected folder and passes each JSON config to `config/normalize-config.ts`.
+2. `storage/db.ts` replaces the imported snapshot in one transaction, preserving compatible input values, enabled states, response selections and display order.
+3. `background/runtime-config.ts` loads enabled configs and saved inputs, then prepares runtime rules through `config/runtime-rule.ts`.
+4. The service worker registers both content scripts for Chrome's granted sites. Each `content/bridge.ts` requests the runtime snapshot separately; the service worker checks the frame's site permission before returning data. Broadcasts carry only invalidation notifications.
+5. `content/interceptor-main.ts` matches requests, substitutes path/query variables, selects routed responses and returns mocks through fetch/XHR.
 
 ## Boundaries
 

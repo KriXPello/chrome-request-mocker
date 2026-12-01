@@ -1,4 +1,4 @@
-export function formatDate(value) {
+export function formatDate(value: number) {
   const date = new Date(value);
   const year = String(date.getFullYear()).padStart(4, "0");
   const month = String(date.getMonth() + 1).padStart(2, "0");

@@ -1,7 +1,20 @@
 const SIDEBAR_WIDTH_KEY = "response-viewer-sidebar-width";
 
-export function initializeSidebarResize({ layout, sidebar, handle, onResize }) {
-  let drag = null;
+interface SidebarResizeOptions {
+  layout: HTMLElement;
+  sidebar: HTMLElement;
+  handle: HTMLElement;
+  onResize: () => void;
+}
+
+interface SidebarDrag {
+  pointerId: number;
+  x: number;
+  width: number;
+}
+
+export function initializeSidebarResize({ layout, sidebar, handle, onResize }: SidebarResizeOptions) {
+  let drag: SidebarDrag | null = null;
 
   try {
     const savedWidth = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
@@ -20,7 +33,7 @@ export function initializeSidebarResize({ layout, sidebar, handle, onResize }) {
     return { min, max: Math.max(min, layout.clientWidth - responseWidth - handleWidth) };
   }
 
-  function setWidth(width) {
+  function setWidth(width: number) {
     const { min, max } = widthLimits();
     layout.style.setProperty("--sidebar-width", `${Math.min(max, Math.max(min, width))}px`);
   }
@@ -54,7 +67,7 @@ export function initializeSidebarResize({ layout, sidebar, handle, onResize }) {
     setWidth(drag.width + event.clientX - drag.x);
   });
 
-  function endDrag(event) {
+  function endDrag(event: PointerEvent) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const widthChanged = Math.round(sidebar.getBoundingClientRect().width) !== Math.round(drag.width);
     drag = null;
