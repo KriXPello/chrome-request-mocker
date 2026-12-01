@@ -106,6 +106,10 @@ interface XhrMetadata {
     if (!message || message.source !== SOURCE) {
       return;
     }
+    if (message.type === "BRIDGE_READY") {
+      announceReady();
+      return;
+    }
     if (message.type === "GET_INTERCEPTION_STATUS") {
       window.postMessage({
         source: SOURCE,
@@ -129,6 +133,7 @@ interface XhrMetadata {
       } else {
         settleConfig(payload.config ?? null, null, true);
       }
+      window.postMessage({ source: SOURCE, type: "CONFIG_APPLIED", revision } satisfies BridgeMessage, "*");
     } else {
       if (!configLoaded) {
         settleConfig(null, payload?.error || "Could not load Chrome Request Mocker config.");
@@ -136,6 +141,10 @@ interface XhrMetadata {
         console.warn(`[Chrome Request Mocker] ${payload?.error || "Could not update runtime config."}`);
       }
     }
+  }
+
+  function announceReady() {
+    window.postMessage({ source: SOURCE, type: "INTERCEPTOR_READY" } satisfies BridgeMessage, "*");
   }
 
   function settleConfig(config: RuntimeConfig | null, error: string | null, runtimeLoaded = false) {
@@ -334,6 +343,7 @@ interface XhrMetadata {
   patchFetch();
   patchXmlHttpRequest();
   interceptorInstalled = true;
+  announceReady();
 
   function patchFetch() {
     const nativeFetch = window.fetch;

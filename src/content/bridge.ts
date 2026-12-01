@@ -5,9 +5,13 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
 
 (() => {
   const SOURCE = "__LOCAL_MOCK_EXTENSION_V1__";
+  const CONFIG_ACK_TIMEOUT_MS = 5000;
   let generation = 0;
+  let interceptorReady = false;
+  let pendingConfig: { payload: ConfigPayload; revision: number } | null = null;
+  let pendingAck: { revision: number; timer: number } | null = null;
 
-  requestConfig(true);
+  window.addEventListener("message", onInterceptorMessage);
 
   chrome.runtime.onMessage.addListener((
     message: RuntimeUpdateMessage | InterceptionStatusRequest | null | undefined,
@@ -24,6 +28,22 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
     requestConfig();
     return undefined;
   });
+
+  window.postMessage({ source: SOURCE, type: "BRIDGE_READY" } satisfies BridgeMessage, "*");
+  requestConfig();
+
+  function onInterceptorMessage(event: MessageEvent<BridgeMessage | null | undefined>) {
+    const message = event.data;
+    if (event.source !== window || message?.source !== SOURCE) return;
+
+    if (message.type === "INTERCEPTOR_READY") {
+      interceptorReady = true;
+      publishPendingConfig();
+    } else if (message.type === "CONFIG_APPLIED" && pendingAck && message.revision === pendingAck.revision) {
+      clearTimeout(pendingAck.timer);
+      pendingAck = null;
+    }
+  }
 
   function queryInterceptor(sendResponse: SendStatusResponse) {
     const requestId = crypto.randomUUID();
@@ -45,8 +65,9 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
     }
   }
 
-  async function requestConfig(initial = false) {
+  async function requestConfig() {
     const revision = ++generation;
+    pendingConfig = null;
     let payload: ConfigPayload | null | undefined;
     try {
       payload = await chrome.runtime.sendMessage<BackgroundMessage, ConfigPayload | null | undefined>(
@@ -57,20 +78,27 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
       console.warn("[Chrome Request Mocker] Runtime config unavailable; mocks disabled.", error);
       payload = { ok: true, config: { rules: [], logging: { mode: "off", includeResponse: false } } };
     }
-    publishIfCurrent(payload, revision);
-    if (initial) {
-      setTimeout(() => publishIfCurrent(payload, revision), 50);
-      setTimeout(() => publishIfCurrent(payload, revision), 250);
-    }
+    if (generation !== revision) return;
+    pendingConfig = { payload, revision };
+    publishPendingConfig();
   }
 
-  function publishIfCurrent(payload: ConfigPayload, expectedGeneration: number) {
-    if (generation === expectedGeneration) {
-      publish(payload, expectedGeneration);
-    }
-  }
+  function publishPendingConfig() {
+    if (!interceptorReady || !pendingConfig) return;
 
-  function publish(payload: ConfigPayload, revision: number) {
+    const { payload, revision } = pendingConfig;
+    pendingConfig = null;
+    if (pendingAck) clearTimeout(pendingAck.timer);
+    pendingAck = {
+      revision,
+      timer: setTimeout(() => {
+        pendingAck = null;
+        console.warn(
+          `[Chrome Request Mocker] Runtime config revision ${revision} was not confirmed; its application state is unknown.`
+        );
+      }, CONFIG_ACK_TIMEOUT_MS)
+    };
+
     window.postMessage(
       {
         source: SOURCE,

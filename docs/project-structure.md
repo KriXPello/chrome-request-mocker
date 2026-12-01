@@ -107,6 +107,7 @@ src/
 2. `storage/db.ts` replaces the imported snapshot in one transaction, preserving compatible input values, enabled states, response selections and display order.
 3. `background/runtime-config.ts` loads enabled configs and saved inputs, then prepares runtime rules through `config/runtime-rule.ts`.
 4. The service worker registers both content scripts for Chrome's granted sites. Each `content/bridge.ts` requests the runtime snapshot separately; the service worker checks the frame's site permission before returning data. Broadcasts carry only invalidation notifications.
+   The bridge and interceptor announce readiness after registering their message listeners. The interceptor also responds to the bridge's announcement, covering either startup order. The bridge holds the latest snapshot until the interceptor is ready, then sends it once. The interceptor confirms each applied revision; a missing confirmation produces a warning after five seconds without retransmission.
 5. `content/interceptor-main.ts` uses `content/matching.ts` to match rules and capture path/query values, then `content/json-response.ts` to prepare a JSON response. If a route does not match or a resolved header is invalid, it tries the next rule. The interceptor returns the prepared response through fetch/XHR.
 
 ## Boundaries
