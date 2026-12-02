@@ -70,7 +70,8 @@ export default defineConfig([
     },
     output: {
       ...common.output,
-      module: true
+      module: true,
+      library: { type: "module" }
     }
   },
   {
@@ -85,6 +86,48 @@ export default defineConfig([
       ...common.output,
       iife: true
     }
+  },
+  {
+    ...common,
+    name: "offscreen-document",
+    target: ["web", "es2022"],
+    entry: {
+      "offscreen-runtime/index": "./src/offscreen-runtime/index.ts"
+    },
+    output: {
+      ...common.output,
+      module: true
+    },
+    plugins: [
+      new rspack.CopyRspackPlugin({
+        patterns: [
+          { from: "src/offscreen-runtime/index.html", to: "offscreen-runtime/index.html" }
+        ]
+      })
+    ]
+  },
+  {
+    ...common,
+    name: "offscreen-worker",
+    target: ["webworker", "es2022"],
+    entry: {
+      "offscreen-runtime/worker": "./src/offscreen-runtime/worker.ts"
+    },
+    output: {
+      ...common.output,
+      module: true
+    },
+    performance: {
+      assetFilter: (filename) => filename.endsWith(".js")
+    },
+    plugins: [
+      new rspack.CopyRspackPlugin({
+        patterns: [
+          { from: "node_modules/quickjs-wasi/quickjs.wasm", to: "offscreen-runtime/quickjs.wasm" },
+          { from: "node_modules/quickjs-wasi/LICENSE", to: "licenses/quickjs-wasi.txt" }
+        ]
+      })
+    ]
   },
   {
     ...common,

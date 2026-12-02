@@ -7,6 +7,7 @@ dist/
   manifest.json
   background/
   content/
+  offscreen-runtime/
   ui/
   icons/
   licenses/
@@ -21,10 +22,12 @@ Use Node.js 22.18 or newer and install dependencies with `npm ci`.
 - `npm run typecheck` checks TypeScript files.
 - `npm run clean` removes `dist/`.
 
-`rspack.config.ts` defines three compilations:
+`rspack.config.ts` defines five compilations:
 
 - `background`: a self-contained ES module for the service worker, targeting Web Workers.
 - `content`: two standalone classic scripts with no shared runtime or additional chunks.
+- `offscreen-document`: the offscreen document's ES module and its static HTML.
+- `offscreen-worker`: a separate module Worker bundle containing `quickjs-wasi`, with its Wasm binary copied alongside it.
 - `ui`: popup, settings and viewer ES modules, extracted CSS and generated HTML.
 
 The UI compilation also copies static assets from `public/` to the output root.
@@ -46,6 +49,7 @@ src/
   site-access.ts            Chrome permission lookup and site pattern normalization
   background/
     index.ts                Service worker messaging, badge and runtime updates
+    offscreen-runtime.ts    Lazy setup and internal VM client
     runtime-config.ts       Assembly of enabled rules with saved inputs
     site-access.ts          Dynamic content-script registration for granted sites
   content/
@@ -54,6 +58,12 @@ src/
     interceptor-main.ts     Main-world fetch/XHR interception and request lifecycle
     matching.ts             Rule matching and path/query captures
     json-response.ts        JSON response selection, templates and delay
+  offscreen-runtime/
+    index.html              Static offscreen document
+    index.ts                Validates and forwards internal messages to its Worker
+    protocol.ts             Internal request and reply schemas
+    worker.ts               Handles status and VM requests inside the Worker
+    vm-registry.ts          Compiles Wasm once and owns the per-config VM instances
   config/
     normalize-config.ts     Config normalization and checks between fields
     config-schema.ts        Zod schemas for imported config structures
@@ -112,6 +122,16 @@ src/
 4. The service worker registers both content scripts for Chrome's granted sites. Each `content/bridge.ts` requests the runtime snapshot separately; the service worker checks the frame's site permission before returning data. Broadcasts carry only invalidation notifications.
    The bridge and interceptor announce readiness after registering their message listeners. The interceptor also responds to the bridge's announcement, covering either startup order. The bridge holds the latest snapshot until the interceptor is ready, then sends it once. The interceptor confirms each applied revision; a missing confirmation produces a warning after five seconds without retransmission.
 5. `content/interceptor-main.ts` uses `content/matching.ts` to match rules and capture path/query values, then `content/json-response.ts` to prepare a JSON response. If a route does not match or a resolved header is invalid, it tries the next rule. The interceptor returns the prepared response through fetch/XHR.
+
+## QuickJS infrastructure
+
+The service worker does not start QuickJS by default. `prepareScriptRuntime()` looks up the offscreen document and creates it with reason `WORKERS` if absent. Concurrent callers share the preparation promise. Preparation completes only once the document's dedicated module Worker has fetched and compiled the packaged `quickjs.wasm`; loading the HTML is not enough.
+
+`createScriptVm(configId)` prepares the Worker and creates a VM if the ID does not already have one. Each VM uses the same compiled `WebAssembly.Module` but has its own Wasm instance and state. `disposeScriptVm(configId)` releases a VM without starting a missing offscreen document. The VM registry lives in the Worker, not in the service worker. Closing the offscreen document ends its Worker and loses all VM state; there is no automatic restart or state restoration.
+
+The internal message scope accepts only status, VM creation and VM disposal from trusted extension contexts, not content scripts. The Worker and Wasm are extension-private assets. Chrome 125 or later supplies `Symbol.dispose` natively; the extension CSP enables Wasm without enabling JavaScript `unsafe-eval`.
+
+This is infrastructure only. There is no script import, execution or interception API, bridge connection, UI integration or change to the existing JSON data flow.
 
 ## Boundaries
 

@@ -3,6 +3,8 @@ import { syncSiteScripts } from "./site-access";
 import { hasSiteAccess } from "../site-access";
 import type { BackgroundMessage, ConfigPayload, RuntimeUpdateMessage, UpdateResult } from "../types";
 
+export { createScriptVm, disposeScriptVm, prepareScriptRuntime } from "./offscreen-runtime";
+
 let runtimeRevision = 0;
 let updateQueue: Promise<UpdateResult | void> = Promise.resolve();
 

@@ -3,10 +3,11 @@
   "name": "Chrome Request Mocker",
   "version": "2.5.0",
   "description": "Intercept fetch/XHR requests and replace responses in Chrome. Configuration via local JSON files.",
-  "minimum_chrome_version": "122",
+  "minimum_chrome_version": "125",
   "permissions": [
     "scripting",
-    "activeTab"
+    "activeTab",
+    "offscreen"
   ],
   "optional_host_permissions": [
     "http://*/*",
@@ -15,6 +16,9 @@
   "background": {
     "service_worker": "background/index.js",
     "type": "module"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
   },
   "action": {
     "default_title": "Chrome Request Mocker",
