@@ -4,6 +4,9 @@ z.config({ jitless: true });
 
 export { z };
 
+export const nonEmptyStringSchema = z.string()
+  .refine((value) => Boolean(value.trim()), "must be a non-empty string");
+
 function specificIssue(issue: z.core.$ZodIssue, prefix: PropertyKey[] = []): { path: PropertyKey[]; message: string } {
   const path = [...prefix, ...issue.path];
   const nested = issue.code === "invalid_union" && issue.message === "Invalid input"

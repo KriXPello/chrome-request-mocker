@@ -1,12 +1,15 @@
 import CodeMirror from "codemirror";
 import "codemirror/mode/javascript/javascript";
 import { getFile } from "../../storage/db";
+import { isScriptFilename } from "../../config/file-schema";
 import type { FileImportError } from "../../types";
 
 const errorTitles: Record<FileImportError["stage"], string> = {
   read: "Could not read the file",
   parse: "Invalid JSON",
-  validate: "Invalid config"
+  validate: "Invalid config",
+  load: "Could not load the script",
+  init: "Could not initialize the script"
 };
 
 const status = document.querySelector<HTMLElement>("#status")!;
@@ -28,7 +31,9 @@ async function renderFile() {
     const attempt = document.querySelector<HTMLElement>("#attempt")!;
     attempt.textContent = `Last import attempt: ${new Date(attemptedAt).toLocaleString()}`;
     attempt.hidden = false;
-    status.textContent = error ? `${errorTitles[error.stage]}: ${error.message}` : "No import errors.";
+    status.textContent = error ? `${errorTitles[error.stage]}: ${error.message}`
+      : file.latest.validation === "pending" ? "Script not validated. Enable it from the popup to load the module."
+      : "No import errors.";
     status.classList.toggle("error", error !== null);
     document.querySelector<HTMLElement>("#source")!.hidden = false;
     if (source === null) {
@@ -37,7 +42,7 @@ async function renderFile() {
       const host = document.querySelector<HTMLElement>("#editor")!;
       host.hidden = false;
       const editor = CodeMirror(host, {
-        mode: { name: "javascript", json: true },
+        mode: { name: "javascript", json: !isScriptFilename(file.filename) },
         lineNumbers: true,
         readOnly: true,
         screenReaderLabel: "Config file source"

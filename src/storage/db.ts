@@ -1,9 +1,10 @@
 import { isValidInputValue } from "../config/inputs";
 import { isValidRelativeDatetimeInput, relativeDatetimeValue } from "../config/datetime";
 import type {
-  FileImportResult, ImportedConfig, InputDescriptors, InputValue, InputValues, LoggingSettings,
+  AcceptedConfig, AcceptedScript, FileImportAttempt, FileImportResult, InputDescriptors, InputValue, InputValues, LoggingSettings,
   Rule, RuleSettings, StoredConfig, StoredFile, SyncMeta
 } from "../types";
+import type { ScriptValues } from "../config/script-schema";
 
 const DB_NAME = "local-mock";
 const DB_VERSION = 4;
@@ -214,12 +215,13 @@ export async function getConfigsAndSyncMeta() {
 }
 
 export function getAcceptedConfig(file: StoredFile): StoredConfig | null {
-  if (!file.accepted) return null;
+  const config = getAcceptedJson(file);
+  if (!config) return null;
   return {
-    ...file.accepted.config,
+    ...config,
     enabled: file.enabled,
     displayOrder: file.displayOrder,
-    rules: file.accepted.config.rules.map((rule) => {
+    rules: config.rules.map((rule) => {
       const settings = file.ruleSettings.get(rule.id);
       const enabled = settings?.enabled ?? true;
       if (rule.responses && !rule.routes) {
@@ -228,6 +230,11 @@ export function getAcceptedConfig(file: StoredFile): StoredConfig | null {
       return { ...rule, enabled };
     })
   };
+}
+
+function getAcceptedJson(file: StoredFile | undefined) {
+  const accepted = file?.accepted;
+  return accepted?.kind === "script" ? undefined : accepted?.config;
 }
 
 function groupInputValues(rows: InputRow[]) {
@@ -268,7 +275,7 @@ export function saveConfigInputs(
     const request = files.get(configId) as IDBRequest<StoredFile | undefined>;
     request.onsuccess = () => {
       const file = request.result;
-      const config = file?.accepted?.config;
+      const config = getAcceptedJson(file);
       const currentDescriptors = config?.inputs ?? {};
       if (!file || config?.importedAt !== importedAt || !sameInputTypes(currentDescriptors, descriptors)) {
         abort(new Error("The config changed while its inputs were being edited. Reopen Inputs and try again."));
@@ -297,7 +304,7 @@ export function resetConfigTime(configId: string, importedAt: number, folderRevi
     const rows = inputs.getAll(inputRange(configId)) as IDBRequest<InputRow[]>;
     // The inputs request follows the file request in the same transaction.
     rows.onsuccess = () => {
-      const config = request.result?.accepted?.config;
+      const config = getAcceptedJson(request.result);
       if (!config || config.importedAt !== importedAt) {
         abort(new Error("The config changed or was removed. Reopen it and try resetting its time again."));
         return;
@@ -320,37 +327,36 @@ export function resetConfigTime(configId: string, importedAt: number, folderRevi
   });
 }
 
-function updateFile(filename: string, folderRevision: number, update: (file: StoredFile, config: ImportedConfig) => boolean) {
+function updateFile(filename: string, folderRevision: number, update: (file: StoredFile, accepted: AcceptedConfig) => boolean) {
   return writeCurrentFiles(folderRevision, [], (tx) => {
     const store = tx.objectStore("files");
     const request = store.get(filename) as IDBRequest<StoredFile | undefined>;
     request.onsuccess = () => {
       const file = request.result;
-      if (file?.accepted && update(file, file.accepted.config)) store.put(file);
+      if (file?.accepted && update(file, file.accepted)) store.put(file);
     };
   });
 }
 
 export function setConfigEnabled(filename: string, enabled: boolean, folderRevision: number) {
-  return updateFile(filename, folderRevision, (file) => {
+  return updateFile(filename, folderRevision, (file, accepted) => {
+    if (accepted.kind === "script") return false;
     file.enabled = enabled;
     return true;
   });
 }
 
-export function toggleAllConfigs(folderRevision: number) {
+export function setJsonConfigsEnabled(folderRevision: number, enable: boolean) {
   return writeCurrentFiles(folderRevision, ["inputs"], (tx) => {
     const files = tx.objectStore("files");
     const fileRequest = files.getAll() as IDBRequest<StoredFile[]>;
     const inputs = tx.objectStore("inputs").getAll() as IDBRequest<InputRow[]>;
     inputs.onsuccess = () => {
       const valuesByFile = groupInputValues(inputs.result);
-      const eligible = fileRequest.result.filter((file) => file.accepted !== null &&
-        hasAllInputValues(file.accepted.config.inputs ?? {}, valuesByFile.get(file.filename) ?? {}));
-      const enable = !eligible.some((file) => file.enabled);
-      const eligibleFiles = new Set(eligible);
       for (const file of fileRequest.result) {
-        const enabled = enable && eligibleFiles.has(file);
+        const config = getAcceptedJson(file);
+        if (!config) continue;
+        const enabled = enable && hasAllInputValues(config.inputs ?? {}, valuesByFile.get(file.filename) ?? {});
         if (file.enabled === enabled) continue;
         file.enabled = enabled;
         files.put(file);
@@ -380,20 +386,70 @@ export function setConfigDisplayOrder(filenames: string[], folderRevision: numbe
 }
 
 export function setRuleEnabled(filename: string, ruleId: string, enabled: boolean, folderRevision: number) {
-  return updateFile(filename, folderRevision, (file, config) => {
-    if (!config.rules.some((rule) => rule.id === ruleId)) return false;
+  return updateFile(filename, folderRevision, (file, accepted) => {
+    if (!accepted.config.rules.some((rule) => rule.id === ruleId)) return false;
     file.ruleSettings.set(ruleId, { ...file.ruleSettings.get(ruleId), enabled });
     return true;
   });
 }
 
 export function setRuleResponseId(filename: string, ruleId: string, selectedResponseId: string, folderRevision: number) {
-  return updateFile(filename, folderRevision, (file, config) => {
-    const rule = config.rules.find((rule) => rule.id === ruleId);
+  return updateFile(filename, folderRevision, (file, accepted) => {
+    if (accepted.kind === "script") return false;
+    const rule = accepted.config.rules.find((rule) => rule.id === ruleId);
     if (!rule?.responses || rule.routes || !rule.responses.some((response) => response.id === selectedResponseId)) return false;
     const enabled = file.ruleSettings.get(ruleId)?.enabled ?? true;
     file.ruleSettings.set(ruleId, { enabled, selectedResponseId });
     return true;
+  });
+}
+
+export function setScriptVariantId(filename: string, ruleId: string, variantId: string, folderRevision: number) {
+  return updateFile(filename, folderRevision, (file, accepted) => {
+    if (accepted.kind !== "script") return false;
+    const rule = accepted.config.rules.find((rule) => rule.id === ruleId);
+    if (!rule || !("variants" in rule) || !rule.variants.some((variant) => variant.id === variantId)) return false;
+    file.ruleSettings.set(ruleId, { enabled: true, ...file.ruleSettings.get(ruleId), selectedVariantId: variantId });
+    return true;
+  });
+}
+
+type ScriptFileUpdate = {
+  enabled?: boolean;
+  latest?: FileImportAttempt;
+  launchError?: string | null;
+} & (
+  | { accepted?: never; inputValues?: ScriptValues }
+  | { accepted: AcceptedScript; inputValues: ScriptValues }
+);
+
+export function updateScriptFile(filename: string, folderRevision: number, expectedVersion: string | undefined, update: ScriptFileUpdate) {
+  return writeCurrentFiles(folderRevision, ["inputs"], (tx, abort) => {
+    const files = tx.objectStore("files");
+    const request = files.get(filename) as IDBRequest<StoredFile | undefined>;
+    request.onsuccess = () => {
+      const file = request.result;
+      if (!file || (file.accepted && file.accepted.kind !== "script") || file.accepted?.config.version !== expectedVersion) {
+        abort(new Error("The script changed or was removed. Try again with the current config."));
+        return;
+      }
+      if (update.enabled !== undefined) file.enabled = update.enabled;
+      if (update.latest) file.latest = update.latest;
+      if (update.launchError === null) delete file.scriptLaunchError;
+      else if (update.launchError !== undefined) file.scriptLaunchError = update.launchError;
+      if (update.accepted) file.accepted = update.accepted;
+      if (update.inputValues) replaceInputValues(tx.objectStore("inputs"), filename, update.inputValues);
+      files.put(file);
+      const meta = syncMetaRequest(tx);
+      const all = files.getAll() as IDBRequest<StoredFile[]>;
+      all.onsuccess = () => {
+        if (meta.result) {
+          const counts = { configCount: 0, ruleCount: 0, errorCount: 0 };
+          for (const file of all.result) countFile(counts, file);
+          tx.objectStore("meta").put({ ...meta.result, ...counts });
+        }
+      };
+    };
   });
 }
 
@@ -423,23 +479,26 @@ export async function replaceFilesAfterSync(
           filename, latest: attempt, displayOrder,
           accepted: previous?.accepted ?? null,
           enabled: previous?.enabled ?? false,
+          scriptLaunchError: previous?.scriptLaunchError,
           ruleSettings: previous?.ruleSettings ?? new Map()
         };
         if (accepted) {
-          const oldDescriptors = previous?.accepted?.config.inputs ?? {};
-          const values = storedValues.get(filename) ?? {};
-          const descriptors = accepted.config.inputs ?? {};
-          const nextValues = reconcileInputValues(descriptors, oldDescriptors, values, item.defaultInputs);
-          replaceInputValues(inputs, filename, nextValues);
           file.accepted = accepted;
-          file.enabled = file.enabled && hasAllInputValues(oldDescriptors, values) && hasAllInputValues(descriptors, nextValues);
-          discardUnavailableResponseSelections(file.ruleSettings, accepted.config.rules);
+          if (accepted.kind === "script") {
+            // The worker has already reconciled the inputs and checked the replacement.
+            delete file.scriptLaunchError;
+            replaceInputValues(inputs, filename, item.inputValues);
+          } else {
+            const oldDescriptors = getAcceptedJson(previous)?.inputs ?? {};
+            const values = storedValues.get(filename) ?? {};
+            const descriptors = accepted.config.inputs ?? {};
+            const nextValues = reconcileInputValues(descriptors, oldDescriptors, values, item.inputValues);
+            replaceInputValues(inputs, filename, nextValues);
+            file.enabled = file.enabled && hasAllInputValues(oldDescriptors, values) && hasAllInputValues(descriptors, nextValues);
+            discardUnavailableResponseSelections(file.ruleSettings, accepted.config.rules);
+          }
         }
-        if (attempt.error) meta.errorCount++;
-        if (file.accepted) {
-          meta.configCount++;
-          meta.ruleCount += file.accepted.config.rules.length;
-        }
+        countFile(meta, file);
         files.put(file);
       }
       for (const filename of old.keys()) {
@@ -450,6 +509,14 @@ export async function replaceFilesAfterSync(
     };
   });
   return meta;
+}
+
+function countFile(meta: Pick<SyncMeta, "configCount" | "ruleCount" | "errorCount">, file: StoredFile) {
+  if (file.latest.error) meta.errorCount++;
+  if (file.accepted) {
+    meta.configCount++;
+    if (file.accepted.kind !== "script" || file.enabled) meta.ruleCount += file.accepted.config.rules.length;
+  }
 }
 
 function compareFileOrder(left: StoredFile, right: StoredFile) {

@@ -2,11 +2,12 @@ import { loadRuntimeConfig } from "./runtime-config";
 import { syncSiteScripts } from "./site-access";
 import { hasSiteAccess } from "../site-access";
 import type { BackgroundMessage, ConfigPayload, RuntimeUpdateMessage, UpdateResult } from "../types";
-
-export { createScriptVm, disposeScriptVm, prepareScriptRuntime } from "./offscreen-runtime";
+import { configCommandSchema, type ConfigCommandReply } from "../sync/config-messages";
+import { manageConfigs, restoreScriptsOnStartup } from "./script-configs";
 
 let runtimeRevision = 0;
-let updateQueue: Promise<UpdateResult | void> = Promise.resolve();
+let updateQueue: Promise<unknown> = Promise.resolve();
+type BackgroundReply = ConfigPayload | UpdateResult | ConfigCommandReply;
 
 refreshActionBadge().catch((error) => {
   console.warn("Could not update the Chrome Request Mocker badge.", error);
@@ -15,10 +16,14 @@ refreshActionBadge().catch((error) => {
 chrome.permissions.onAdded.addListener(updateSiteAccess);
 chrome.permissions.onRemoved.addListener(updateSiteAccess);
 updateSiteAccess();
+chrome.runtime.onStartup.addListener(restoreEnabledScripts);
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install" || reason === "update") restoreEnabledScripts();
+});
 
-chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (response: ConfigPayload | UpdateResult) => void) => {
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (response: BackgroundReply) => void) => {
   const type = (message as Partial<BackgroundMessage> | null | undefined)?.type;
-  let result: Promise<ConfigPayload | UpdateResult>;
+  let result: Promise<BackgroundReply>;
   if (type === "GET_RUNTIME_CONFIG") {
     result = getRuntimeConfig(sender);
   } else if (type === "RUNTIME_CONFIG_UPDATED") {
@@ -26,16 +31,39 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (r
   } else if (type === "SITE_ACCESS_UPDATED") {
     result = queueUpdate(synchronizeSiteAccess);
   } else {
-    return undefined;
+    if (!isConfigManager(sender)) return;
+    const command = configCommandSchema.safeParse(message);
+    if (!command.success) return;
+    const data = command.data;
+    result = queueUpdate(async () => {
+      try {
+        return await manageConfigs(data);
+      } finally {
+        if (data.type === "SYNC_CONFIG_FILES" || data.type === "CONFIG_FOLDER_CHANGED" ||
+          data.type === "SET_ALL_CONFIGS_ENABLED") await broadcastRuntimeConfig();
+      }
+    });
   }
   result.then(sendResponse, (error: Error) => sendResponse({ ok: false, error: error.message }));
   return true;
 });
 
-function queueUpdate(update: () => Promise<UpdateResult>): Promise<UpdateResult> {
+function isConfigManager(sender: chrome.runtime.MessageSender) {
+  const origin = chrome.runtime.getURL("").slice(0, -1);
+  return sender.id === chrome.runtime.id && (sender.origin === undefined || sender.origin === origin) &&
+    (sender.url === `${origin}/ui/popup/index.html` || sender.url === `${origin}/ui/settings/index.html`);
+}
+
+function queueUpdate<T>(update: () => Promise<T>): Promise<T> {
   const queued = updateQueue.then(update, update);
   updateQueue = queued;
   return queued;
+}
+
+function restoreEnabledScripts() {
+  queueUpdate(restoreScriptsOnStartup).catch((error) => {
+    console.warn("Could not start enabled script configs.", error);
+  });
 }
 
 function updateSiteAccess() {

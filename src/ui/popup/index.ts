@@ -1,13 +1,16 @@
-import { getDirectoryHandle, getFilesAndSyncMeta, getAcceptedConfig, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, toggleAllConfigs } from "../../storage/db";
+import { getDirectoryHandle, getFilesAndSyncMeta, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, setScriptVariantId } from "../../storage/db";
 import { inputsReady } from "../../config/inputs";
+import { scriptValuesSchema, type StoredScriptRule } from "../../config/script-schema";
 import { resolveRuntimeRule } from "../../config/runtime-rule";
+import { sendConfigCommand } from "../../sync/config-messages";
 import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
 import type { StoredConfig, StoredFile, StoredRule } from "../../types";
 import { notifyRuntimeConfig } from "../runtime-config";
 import { syncMessage } from "../sync-status";
 import { readInputDraft, cleanupInputDrafts, clearInputDraft } from "./input-drafts";
 import { collectInputValues, type InputControls } from "./input-editor";
-import { createConfigCard, createInvalidFileCard, COLLAPSED_CONFIG_PREFIX } from "./config-card";
+import { createConfigCard, createInvalidFileCard, getCardConfig, COLLAPSED_CONFIG_PREFIX, type CardConfig } from "./config-card";
+import { createRuleRow, createScriptRuleRow } from "./rule-row";
 import { formatDate } from "./format-date";
 import { initializeSiteAccess } from "./site-access";
 
@@ -61,7 +64,9 @@ async function render() {
   try {
     const { files, meta, folderRevision, inputsByFile } = await getFilesAndSyncMeta();
     if (version !== renderVersion) return;
-    if (displayedFolderRevision !== folderRevision) editingConfigId = null;
+    const cards = files.map((file) => ({ file, config: getCardConfig(file), storageKey: `${folderRevision}:${file.filename}` }));
+    const edited = cards.find(({ config }) => config?.id === editingConfigId)?.config;
+    if (displayedFolderRevision !== folderRevision || !Object.keys(edited?.inputs ?? {}).length) editingConfigId = null;
     displayedFolderRevision = folderRevision;
     let lastSync = "Never";
     if (meta?.lastSyncAt) {
@@ -69,23 +74,19 @@ async function render() {
     }
     lastSyncElement.textContent = `Last sync: ${lastSync}`;
     displayedConfigIds = files.map((file) => file.filename);
-    const storageKeyForFile = (filename: string) => `${folderRevision}:${filename}`;
-    const acceptedStorageKeys = new Set(files.flatMap((file) =>
-      file.accepted ? [storageKeyForFile(file.filename)] : []));
-    cleanupCollapsedConfigs(acceptedStorageKeys);
-    cleanupInputDrafts(acceptedStorageKeys);
+    const configStorageKeys = new Set(cards.flatMap(({ config, storageKey }) => config ? [storageKey] : []));
+    cleanupCollapsedConfigs(configStorageKeys);
+    cleanupInputDrafts(configStorageKeys);
     reorderButton.dataset.unavailable = String(files.length < 2 && !reorderMode);
     if (reorderMode) {
       configsElement.replaceChildren(...files.map((file, index) =>
         renderConfigOrderRow(file, index, files.length)));
     } else {
-      configsElement.replaceChildren(...files.map((file) => {
-        const config = getAcceptedConfig(file);
+      configsElement.replaceChildren(...cards.map(({ file, config, storageKey }) => {
         const fileDetailsUrl = getFileDetailsUrl(file.filename, folderRevision);
         if (!config) return createInvalidFileCard(file.filename, fileDetailsUrl, showError);
-        const storageKey = storageKeyForFile(file.filename);
         const values = inputsByFile.get(file.filename) ?? {};
-        return createConfigCard(config, values, readInputDraft(storageKey, config, values), {
+        return createConfigCard(config, values, readInputDraft(storageKey, config.inputs ?? {}, values), {
           storageKey,
           fileDetailsUrl,
           importError: file.latest.error,
@@ -104,10 +105,8 @@ async function render() {
             render();
           },
           onSaveInputs: (controls, inputsMissing) => commitInputDraft(config, storageKey, controls, inputsMissing, folderRevision),
-          onResetTime: () => resetTime(config, folderRevision),
-          onToggleRule: (rule, checkbox) => updateRule(config, rule, checkbox, folderRevision),
-          onSelectResponse: (rule, select) => updateResponse(config, rule, select, folderRevision),
-          onViewResponse: (rule, responseId) => openResponseViewer(config, rule, responseId),
+          onResetTime: config.kind === "json" ? () => resetTime(config, folderRevision) : undefined,
+          renderRules: () => renderConfigRules(config, folderRevision),
           onError: showError
         });
       }));
@@ -122,11 +121,26 @@ async function render() {
     if (!files.length) {
       statusElement.textContent = !directoryHandle
         ? "No configs yet. Open Settings to choose a folder."
-        : meta ? "No JSON files found in the selected folder." : "Sync required. Click Sync to import configs.";
+        : meta ? "No JSON or JavaScript files found in the selected folder." : "Sync required. Click Sync to import configs.";
     }
   } catch (error) {
     statusElement.textContent = error instanceof Error ? error.message : String(error);
   }
+}
+
+function renderConfigRules(config: CardConfig, folderRevision: number) {
+  const onToggle = (ruleId: string, checkbox: HTMLInputElement) => updateRule(config.id, ruleId, checkbox, folderRevision);
+  if (config.kind === "script") {
+    return config.rules.map((rule) => createScriptRuleRow(rule, syncInProgress, (checkbox) => onToggle(rule.id, checkbox),
+      (select) => updateVariant(config.id, rule, select, folderRevision)));
+  }
+  return config.rules.map((rule) => createRuleRow(rule, {
+    syncInProgress,
+    formatVersion: config.formatVersion,
+    onToggle: (checkbox) => onToggle(rule.id, checkbox),
+    onSelectResponse: (select) => updateResponse(config, rule, select, folderRevision),
+    onViewResponse: (responseId) => openResponseViewer(config, rule, responseId)
+  }));
 }
 
 async function syncFromFolder() {
@@ -138,7 +152,6 @@ async function syncFromFolder() {
   setSyncStatus("Syncing configs…", "progress");
   try {
     const meta = await syncConfigsFromDirectory(directoryHandle);
-    await notifyRuntimeConfig();
     await render();
     setSyncStatus(syncMessage(meta.errorCount), meta.errorCount ? "warning" : "success");
   } catch (error) {
@@ -152,36 +165,35 @@ async function syncFromFolder() {
 }
 
 function setInteractionState() {
-  syncButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || editingConfigId !== null;
-  reorderButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress
-    || editingConfigId !== null || reorderButton.dataset.unavailable === "true";
+  const busy = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress;
+  const editing = editingConfigId !== null;
+  const locked = busy || editing;
+  syncButton.disabled = locked;
+  reorderButton.disabled = locked || reorderButton.dataset.unavailable === "true";
   if (reorderMode) {
     toggleAllButton.disabled = true;
     collapseAllButton.disabled = true;
   } else {
     const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>("details.config")];
-    const readyConfigs = configs.filter((element) => element.dataset.inputsMissing === "false");
-    const anyEnabled = readyConfigs.some((element) => element.querySelector<HTMLInputElement>(".config-toggle")!.checked);
+    const toggleable = configs.filter((element) => element.dataset.toggleBlocked === "false");
+    const anyEnabled = toggleable.some((element) => element.querySelector<HTMLInputElement>(".config-toggle")!.checked);
     toggleAllButton.textContent = anyEnabled ? "Disable all" : "Enable all";
-    toggleAllButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress
-      || configOrderUpdateInProgress || editingConfigId !== null || readyConfigs.length === 0;
+    toggleAllButton.dataset.enable = String(!anyEnabled);
+    toggleAllButton.disabled = locked || toggleable.length === 0;
     collapseAllButton.textContent = configs.some((element) => element.open) ? "Collapse all" : "Expand all";
-    collapseAllButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress
-      || configOrderUpdateInProgress || editingConfigId !== null || configs.length === 0;
+    collapseAllButton.disabled = locked || configs.length === 0;
   }
   configsElement.querySelectorAll<HTMLElement>(".config").forEach((configElement) => {
-    const inputsMissing = configElement.dataset.inputsMissing === "true";
+    const toggleBlocked = configElement.dataset.toggleBlocked === "true";
     const editor = configElement.querySelector(".input-editor");
     configElement.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select").forEach((control) => {
-      control.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress
-        || (inputsMissing && control.classList.contains("config-toggle"))
-        || (editingConfigId !== null && !editor?.contains(control));
+      control.disabled = busy
+        || (toggleBlocked && control.classList.contains("config-toggle"))
+        || (editing && !editor?.contains(control));
     });
     configElement.querySelectorAll("button").forEach((button) => {
       if (button.matches(".rule-view-button, .route-response-button, .open-file-button")) return;
-      button.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress
-        || button.dataset.unavailable === "true"
-        || (editingConfigId !== null && !editor);
+      button.disabled = busy || button.dataset.unavailable === "true" || (editing && !editor);
     });
   });
 }
@@ -254,10 +266,12 @@ async function toggleConfigs() {
   configToggleInProgress = true;
   setInteractionState();
   try {
-    await toggleAllConfigs(displayedFolderRevision);
-    await notifyRuntimeConfig();
+    await sendConfigCommand({
+      type: "SET_ALL_CONFIGS_ENABLED", folderRevision: displayedFolderRevision, enabled: toggleAllButton.dataset.enable === "true"
+    });
     await render();
   } catch (error) {
+    await render();
     showError(error);
   } finally {
     configToggleInProgress = false;
@@ -332,7 +346,7 @@ async function resetTime(config: StoredConfig, folderRevision: number) {
 }
 
 async function commitInputDraft(
-  config: StoredConfig, storageKey: string, controls: InputControls, wasIncomplete: boolean, folderRevision: number
+  config: CardConfig, storageKey: string, controls: InputControls, wasIncomplete: boolean, folderRevision: number
 ) {
   if (inputSaveInProgress) return;
   inputSaveInProgress = true;
@@ -340,12 +354,20 @@ async function commitInputDraft(
   try {
     const inputs = config.inputs!;
     const values = collectInputValues(inputs, controls);
-    if (inputsReady(inputs, values)) {
-      for (const rule of config.rules) resolveRuntimeRule(rule, inputs, values);
+    if (config.kind === "script") {
+      if (!config.version) throw new Error("Enable the script before editing its inputs.");
+      await sendConfigCommand({
+        type: "SAVE_SCRIPT_INPUTS", filename: config.id, folderRevision, version: config.version,
+        values: scriptValuesSchema.parse(values)
+      });
+    } else {
+      if (inputsReady(inputs, values)) {
+        for (const rule of config.rules) resolveRuntimeRule(rule, inputs, values);
+      }
+      await saveConfigInputs(config.id, config.importedAt, inputs, values, wasIncomplete, folderRevision);
+      await notifyRuntimeConfig();
     }
-    await saveConfigInputs(config.id, config.importedAt, inputs, values, wasIncomplete, folderRevision);
     clearInputDraft(storageKey);
-    await notifyRuntimeConfig();
     editingConfigId = null;
     await render();
   } catch (error) {
@@ -357,14 +379,29 @@ async function commitInputDraft(
 }
 
 async function updateResponse(config: StoredConfig, rule: StoredRule, select: HTMLSelectElement, folderRevision: number) {
+  if (!rule.responses || rule.routes) return;
+  const previous = rule.selectedResponseId || rule.responses[0].id;
+  await updateRuleSelection(select, previous, async (selected) => {
+    await setRuleResponseId(config.id, rule.id, selected, folderRevision);
+    rule.selectedResponseId = selected;
+    await notifyRuntimeConfig();
+  });
+}
+
+async function updateVariant(filename: string, rule: StoredScriptRule, select: HTMLSelectElement, folderRevision: number) {
+  if (!("variants" in rule)) return;
+  const previous = rule.selectedVariantId ?? rule.variants[0].id;
+  await updateRuleSelection(select, previous, async (selected) => {
+    await setScriptVariantId(filename, rule.id, selected, folderRevision);
+    rule.selectedVariantId = selected;
+  });
+}
+
+async function updateRuleSelection(select: HTMLSelectElement, previous: string, save: (selected: string) => Promise<void>) {
   if (syncInProgress) return;
-  const previous = rule.selectedResponseId || rule.responses![0].id;
-  const selectedResponseId = select.value;
   select.disabled = true;
   try {
-    await setRuleResponseId(config.id, rule.id, selectedResponseId, folderRevision);
-    rule.selectedResponseId = selectedResponseId;
-    await notifyRuntimeConfig();
+    await save(select.value);
   } catch (error) {
     select.value = previous;
     showError(error);
@@ -373,16 +410,22 @@ async function updateResponse(config: StoredConfig, rule: StoredRule, select: HT
   }
 }
 
-async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement, folderRevision: number) {
+async function updateConfig(config: CardConfig, checkbox: HTMLInputElement, folderRevision: number) {
   if (syncInProgress || configToggleInProgress) return;
   const previous = !checkbox.checked;
   configToggleInProgress = true;
   setInteractionState();
   try {
-    await setConfigEnabled(config.id, checkbox.checked, folderRevision);
-    await notifyRuntimeConfig();
+    if (config.kind === "script") {
+      await sendConfigCommand({ type: "SET_SCRIPT_ENABLED", filename: config.id, folderRevision, enabled: checkbox.checked });
+      await render();
+    } else {
+      await setConfigEnabled(config.id, checkbox.checked, folderRevision);
+      await notifyRuntimeConfig();
+    }
   } catch (error) {
-    checkbox.checked = previous;
+    if (config.kind === "script") await render();
+    else checkbox.checked = previous;
     showError(error);
   } finally {
     configToggleInProgress = false;
@@ -390,12 +433,12 @@ async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement, fo
   }
 }
 
-async function updateRule(config: StoredConfig, rule: StoredRule, checkbox: HTMLInputElement, folderRevision: number) {
+async function updateRule(configId: string, ruleId: string, checkbox: HTMLInputElement, folderRevision: number) {
   if (syncInProgress) return;
   const previous = !checkbox.checked;
   checkbox.disabled = true;
   try {
-    await setRuleEnabled(config.id, rule.id, checkbox.checked, folderRevision);
+    await setRuleEnabled(configId, ruleId, checkbox.checked, folderRevision);
     await notifyRuntimeConfig();
   } catch (error) {
     checkbox.checked = previous;

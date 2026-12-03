@@ -1,6 +1,11 @@
 import { z } from "./schema";
 import type { Conditions, MockResponse, NonEmptyArray, ResponseVariant, Route } from "../types";
 
+export const httpTokenSchema = z.string().regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "must be a valid HTTP token");
+export const importMethodsSchema = z.array(httpTokenSchema).nonempty()
+  .transform((methods) => [...new Set(methods.map((method) => method.toUpperCase()))]).optional();
+export const matcherFields = { matcherSource: z.string(), patternParams: z.array(z.string()) };
+
 const delaySchema = z.union([
   z.number().nonnegative(),
   z

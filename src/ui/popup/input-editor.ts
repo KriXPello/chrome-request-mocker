@@ -14,7 +14,7 @@ interface InputControl {
 export type InputControls = Record<string, InputControl>;
 
 export function createInputEditor(
-  inputs: InputDescriptors,
+  inputs: Record<string, InputDescriptor & { required?: boolean }>,
   values: InputValues,
   draftValues: RawInputValues | null,
   onChange: (controls: InputControls) => void,
@@ -44,7 +44,8 @@ export function createInputEditor(
     heading.append(title);
     const metadata = document.createElement("small");
     metadata.className = "input-meta";
-    metadata.textContent = descriptor.type;
+    metadata.textContent = descriptor.required === undefined ? descriptor.type
+      : `${descriptor.type}, ${descriptor.required ? "required" : "optional"}`;
     heading.append(metadata);
     label.append(heading);
     const control = createInputControl(id, descriptor, label, values[id], draftValues?.[id]);

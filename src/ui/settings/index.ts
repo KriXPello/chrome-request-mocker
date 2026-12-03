@@ -1,5 +1,6 @@
 import { getDirectoryHandle, saveDirectoryHandle, getSyncMeta, getLoggingSettings, setLoggingSettings } from "../../storage/db";
 import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
+import { sendConfigCommand } from "../../sync/config-messages";
 import type { LoggingSettings, SyncMeta } from "../../types";
 import { notifyRuntimeConfig } from "../runtime-config";
 import { syncMessage } from "../sync-status";
@@ -61,7 +62,9 @@ async function chooseFolder() {
     if (changed) {
       renderMeta(null);
       // The old set is gone even if the first sync of the new folder fails.
-      void notifyRuntimeConfig();
+      void sendConfigCommand({ type: "CONFIG_FOLDER_CHANGED" }).catch((error) => {
+        console.warn("Could not release scripts from the previous folder.", error);
+      });
     }
     await performSync(handle);
   } catch (error) {
@@ -119,7 +122,6 @@ async function syncFromFolder() {
 async function performSync(handle: FileSystemDirectoryHandle) {
   try {
     const meta = await syncConfigsFromDirectory(handle);
-    await notifyRuntimeConfig();
     renderMeta(meta);
     setStatus(syncMessage(meta.errorCount), meta.errorCount ? "warning" : "ok");
   } catch (error) {

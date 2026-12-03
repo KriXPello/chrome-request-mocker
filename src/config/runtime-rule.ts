@@ -1,5 +1,5 @@
 import { formatDatetimeInput } from "./datetime";
-import { compilePattern, getPatternParams } from "./url-pattern";
+import { compilePattern } from "./url-pattern";
 import { parseTemplate } from "./templates";
 import { isValidHttpText } from "./http";
 import type { Conditions, InputDescriptors, JsonValue, ReadyInputValues, ResolvedRule, Rule, TemplatePart, ValueTemplate } from "../types";
@@ -14,13 +14,9 @@ export function resolveRuntimeRule(rule: Rule, descriptors: InputDescriptors, in
       default: return [id, value];
     }
   }));
-  const captures = getPatternParams(rule.pattern, descriptors, `rule ${rule.id}.pattern`);
-  const resolved: ResolvedRule = {
-    ...structuredClone(rule),
-    matcherSource: compilePattern(rule.pattern, descriptors, values, `rule ${rule.id}.pattern`),
-    patternParams: captures
-  };
-  const runtimeNames = new Set([...captures, ...Object.values(rule.queryMap || {})]);
+  const matcher = compilePattern(rule.pattern, descriptors, values, `rule ${rule.id}.pattern`);
+  const resolved: ResolvedRule = { ...structuredClone(rule), ...matcher };
+  const runtimeNames = new Set([...matcher.patternParams, ...Object.values(rule.queryMap || {})]);
   const namespace = { ...(descriptors || {}), ...Object.fromEntries([...runtimeNames].map((id) => [id, true])) };
   const valueTemplates: ValueTemplate[] = [];
   function prepareText(text: string, path: (string | number)[], options: { query?: boolean; header?: boolean; exactTyped?: false }): string;

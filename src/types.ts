@@ -1,3 +1,6 @@
+import type { PreparedScript } from "./config/script-schema";
+export type { SyncMeta } from "./sync/config-messages";
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type DatetimeFormat = "iso" | "timestamp-ms" | "timestamp-s";
 export type RelativeDatetimeValue = { offsetSeconds: number; value: string };
@@ -62,7 +65,7 @@ export interface StoredConfig extends ImportedConfig {
   rules: StoredRule[];
 }
 export interface FileImportError {
-  stage: "read" | "parse" | "validate";
+  stage: "read" | "parse" | "validate" | "load" | "init";
   message: string;
 }
 export interface FileImportAttempt {
@@ -70,19 +73,29 @@ export interface FileImportAttempt {
   fileLastModified: number | null;
   source: string | null;
   error: FileImportError | null;
+  validation?: "pending";
 }
-export interface AcceptedConfig {
+interface AcceptedJsonConfig {
+  kind?: "json"; // Records originally written by DB v4 do not have a discriminator.
   source: string;
   config: ImportedConfig;
 }
+export type ImportedScript = Omit<PreparedScript, "values"> & { version: string };
+export interface AcceptedScript {
+  kind: "script";
+  source: string;
+  config: ImportedScript;
+}
+export type AcceptedConfig = AcceptedJsonConfig | AcceptedScript;
 export type FileImportResult = {
   filename: string;
   attempt: FileImportAttempt;
-} & ({ accepted: AcceptedConfig; defaultInputs: InputValues } | { accepted: null });
+} & ({ accepted: AcceptedConfig; inputValues: InputValues } | { accepted: null });
 
 export interface RuleSettings {
   enabled: boolean;
   selectedResponseId?: string;
+  selectedVariantId?: string;
 }
 export interface StoredFile {
   filename: string;
@@ -91,14 +104,7 @@ export interface StoredFile {
   enabled: boolean;
   displayOrder: number;
   ruleSettings: Map<string, RuleSettings>;
-}
-export interface SyncMeta {
-  key: "sync";
-  lastSyncAt: number;
-  folderName: string;
-  configCount: number;
-  ruleCount: number;
-  errorCount: number;
+  scriptLaunchError?: string;
 }
 export interface LoggingSettings {
   mode: "off" | "short" | "detailed";

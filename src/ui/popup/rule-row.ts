@@ -1,4 +1,5 @@
 import type { ResponseVariant, StoredRule } from "../../types";
+import type { StoredScriptRule } from "../../config/script-schema";
 import { createMethodIndicator } from "../controls/method-indicator";
 import { createQueryDetails } from "../controls/rule-details";
 import { createOpenIcon } from "./open-icon";
@@ -15,6 +16,44 @@ export function createRuleRow(
   rule: StoredRule,
   { syncInProgress, formatVersion, onToggle, onSelectResponse, onViewResponse }: RuleRowOptions
 ) {
+  const { row, actions } = createRuleLayout(rule, syncInProgress, onToggle);
+  if (formatVersion === 3 && Array.isArray(rule.responses) && !rule.routes) {
+    const selectedId = rule.selectedResponseId || rule.responses[0].id;
+    actions.append(createVariantSelect(rule.responses, selectedId, `Response for ${rule.name || rule.id}`, syncInProgress, onSelectResponse));
+  }
+  const viewButton = document.createElement("button");
+  viewButton.type = "button";
+  viewButton.className = "rule-view-button";
+  viewButton.title = "View response";
+  viewButton.setAttribute("aria-label", `View response for ${rule.name || rule.id}`);
+  viewButton.append(createOpenIcon());
+  viewButton.addEventListener("click", () => onViewResponse());
+  actions.append(viewButton);
+  if (rule.query) {
+    row.append(createQueryDetails(rule.query));
+  }
+  if (formatVersion === 3 && Array.isArray(rule.responses) && rule.routes) {
+    row.append(createRoutedResponseList(rule.routes.length, rule.responses, onViewResponse));
+  }
+  return row;
+}
+
+export function createScriptRuleRow(
+  rule: StoredScriptRule,
+  syncInProgress: boolean,
+  onToggle: RuleRowOptions["onToggle"],
+  onSelectVariant: RuleRowOptions["onSelectResponse"]
+) {
+  const { row, actions } = createRuleLayout(rule, syncInProgress, onToggle);
+  if ("variants" in rule) {
+    const selected = rule.selectedVariantId ?? rule.variants[0].id;
+    actions.append(createVariantSelect(rule.variants, selected, `Handler for ${rule.name || rule.id}`, syncInProgress, onSelectVariant));
+  }
+  return row;
+}
+
+function createRuleLayout(rule: Pick<StoredRule, "id" | "name" | "pattern" | "methods" | "enabled">,
+  syncInProgress: boolean, onToggle: RuleRowOptions["onToggle"]) {
   const row = document.createElement("div");
   row.className = "rule";
   row.append(createMethodIndicator(rule.methods));
@@ -35,39 +74,27 @@ export function createRuleRow(
   row.append(main);
   const actions = document.createElement("span");
   actions.className = "rule-actions";
-  if (formatVersion === 3 && Array.isArray(rule.responses) && !rule.routes) {
-    const select = document.createElement("select");
-    select.className = "response-select";
-    select.disabled = syncInProgress;
-    select.setAttribute("aria-label", `Response for ${rule.name || rule.id}`);
-    const selectedId = rule.selectedResponseId || rule.responses[0].id;
-    rule.responses.forEach((response) => {
-      const option = document.createElement("option");
-      option.value = response.id;
-      option.textContent = response.name || response.id;
-      select.append(option);
-    });
-    select.value = selectedId;
-    select.addEventListener("change", () => onSelectResponse(select));
-    actions.append(select);
+  row.append(actions, pattern);
+  return { row, actions };
+}
+
+function createVariantSelect(
+  variants: { id: string; name?: string }[], selectedId: string, label: string,
+  disabled: boolean, onSelect: RuleRowOptions["onSelectResponse"]
+) {
+  const select = document.createElement("select");
+  select.className = "response-select";
+  select.disabled = disabled;
+  select.setAttribute("aria-label", label);
+  for (const variant of variants) {
+    const option = document.createElement("option");
+    option.value = variant.id;
+    option.textContent = variant.name || variant.id;
+    select.append(option);
   }
-  const viewButton = document.createElement("button");
-  viewButton.type = "button";
-  viewButton.className = "rule-view-button";
-  viewButton.title = "View response";
-  viewButton.setAttribute("aria-label", `View response for ${rule.name || rule.id}`);
-  viewButton.append(createOpenIcon());
-  viewButton.addEventListener("click", () => onViewResponse());
-  actions.append(viewButton);
-  row.append(actions);
-  row.append(pattern);
-  if (rule.query) {
-    row.append(createQueryDetails(rule.query));
-  }
-  if (formatVersion === 3 && Array.isArray(rule.responses) && rule.routes) {
-    row.append(createRoutedResponseList(rule.routes.length, rule.responses, onViewResponse));
-  }
-  return row;
+  select.value = selectedId;
+  select.addEventListener("change", () => onSelect(select));
+  return select;
 }
 
 function createRoutedResponseList(routeCount: number, responses: ResponseVariant[], onViewResponse: (responseId: string) => void) {

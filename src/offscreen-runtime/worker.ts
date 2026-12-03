@@ -1,7 +1,9 @@
 import { readRuntimeRequest, runtimeFailure, type RuntimeReply, type RuntimeRequest } from "./protocol";
+import { createScriptRegistry } from "./script-registry";
 import { createVmRegistry } from "./vm-registry";
 
-const registry = createVmRegistry();
+const vms = createVmRegistry();
+const scripts = createScriptRegistry(vms);
 
 globalThis.addEventListener("message", (event: MessageEvent<unknown>) => {
   respond(event.data).catch(stopWorker);
@@ -21,16 +23,23 @@ async function respond(message: unknown) {
 async function handleRequest(request: RuntimeRequest): Promise<RuntimeReply> {
   const { requestId } = request;
   try {
-    await registry.ready;
+    await vms.ready;
 
     switch (request.type) {
       case "status":
-        return { requestId, ok: true, result: { configIds: registry.configIds() } };
-      case "create":
-        await registry.create(request.configId);
+        return { requestId, ok: true, result: { type: "status", active: scripts.activeRefs() } };
+      case "prepare": {
+        const script = await scripts.prepare(request.ref, request.source, request.values);
+        return { requestId, ok: true, result: { type: "prepared", script } };
+      }
+      case "activate":
+        await scripts.activate(request.refs);
         break;
       case "dispose":
-        await registry.dispose(request.configId);
+        await scripts.dispose(request.ref);
+        break;
+      case "prune":
+        await scripts.prune(request.folderRevision, request.filenames);
         break;
     }
     return { requestId, ok: true, result: null };
@@ -40,7 +49,7 @@ async function handleRequest(request: RuntimeRequest): Promise<RuntimeReply> {
 }
 
 function stopWorker(error: unknown) {
-  registry.disposeAll();
+  scripts.disposeAll();
   globalThis.reportError(error);
   globalThis.close();
 }

@@ -1,10 +1,10 @@
 import { datetimeInputAsRaw, isValidRelativeDatetimeInput } from "../../config/datetime";
-import type { Config, InputDescriptor, InputDescriptors, InputValue, InputValues } from "../../types";
+import type { InputDescriptor, InputDescriptors, InputValue, InputValues } from "../../types";
 
 const INPUT_DRAFT_PREFIX = "file-input-draft:";
 export type RawInputValues = Record<string, string>;
 
-export function readInputDraft(storageKey: string, config: Config, savedValues: InputValues): RawInputValues | null {
+export function readInputDraft(storageKey: string, inputs: InputDescriptors, savedValues: InputValues): RawInputValues | null {
   const key = inputDraftKey(storageKey);
   let record: unknown;
   try {
@@ -29,7 +29,6 @@ export function readInputDraft(storageKey: string, config: Config, savedValues: 
   }
 
   const values: RawInputValues = Object.create(null);
-  const inputs = config.inputs || {};
   let hasCompatibleField = false;
   for (const [id, descriptor] of Object.entries(inputs)) {
     const row = rows.get(id);

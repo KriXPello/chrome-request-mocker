@@ -1,12 +1,45 @@
 import { inputReadiness } from "../../config/inputs";
 import { isValidRelativeDatetimeInput } from "../../config/datetime";
-import type { FileImportError, InputValues, StoredConfig, StoredRule } from "../../types";
+import { isScriptFilename } from "../../config/file-schema";
+import type { StoredScriptRule } from "../../config/script-schema";
+import type { FileImportError, ImportedScript, InputValues, StoredConfig, StoredFile } from "../../types";
+import { getAcceptedConfig } from "../../storage/db";
 import { createInputEditor, collectRawInputValues, type InputControls } from "./input-editor";
 import { storeInputDraft, type RawInputValues } from "./input-drafts";
 import { createOpenIcon } from "./open-icon";
-import { createRuleRow } from "./rule-row";
 
 export const COLLAPSED_CONFIG_PREFIX = "collapsed-file:";
+
+interface ScriptCardConfig extends Pick<Partial<ImportedScript>, "name" | "version" | "inputs" | "state"> {
+  kind: "script";
+  id: string;
+  rules: StoredScriptRule[];
+  enabled: boolean;
+  pending: boolean;
+  launchError?: string;
+}
+
+export type CardConfig = (StoredConfig & { kind: "json" }) | ScriptCardConfig;
+
+export function getCardConfig(file: StoredFile): CardConfig | null {
+  const json = getAcceptedConfig(file);
+  if (json) return { ...json, kind: "json" };
+  if (!isScriptFilename(file.filename) || (!file.accepted && file.latest.source === null)) return null;
+  const config = file.accepted?.kind === "script" ? file.accepted.config : undefined;
+  return {
+    ...config,
+    kind: "script", id: file.filename,
+    enabled: file.enabled, pending: file.latest.validation === "pending",
+    launchError: file.scriptLaunchError,
+    rules: file.enabled ? (config?.rules ?? []).map((rule) => {
+      const settings = file.ruleSettings.get(rule.id);
+      const selected = settings?.selectedVariantId;
+      const selectedVariantId = "variants" in rule && rule.variants.some((variant) => variant.id === selected)
+        ? selected : undefined;
+      return { ...rule, enabled: settings?.enabled ?? true, selectedVariantId };
+    }) : []
+  };
+}
 
 interface ConfigCardOptions {
   storageKey: string;
@@ -19,27 +52,31 @@ interface ConfigCardOptions {
   onEditInputs: () => void;
   onCancelInputs: () => void;
   onSaveInputs: (controls: InputControls, inputsMissing: boolean) => void;
-  onResetTime: () => void;
-  onToggleRule: (rule: StoredRule, checkbox: HTMLInputElement) => void;
-  onSelectResponse: (rule: StoredRule, select: HTMLSelectElement) => void;
-  onViewResponse: (rule: StoredRule, responseId?: string) => void;
+  onResetTime?: () => void;
+  renderRules: () => HTMLElement[];
   onError: (error: unknown) => void;
 }
 
 export function createConfigCard(
-  config: StoredConfig,
+  config: CardConfig,
   values: InputValues = {},
   draftValues: RawInputValues | null = null,
   options: ConfigCardOptions
 ) {
   const { storageKey, fileDetailsUrl, importError, syncInProgress, editingConfigId, onCollapseChange, onToggle,
-    onEditInputs, onCancelInputs, onSaveInputs, onResetTime, onToggleRule, onSelectResponse, onViewResponse, onError } = options;
-  const readiness = inputReadiness(config.inputs, values);
-  const inputsMissing = readiness.missing > 0;
+    onEditInputs, onCancelInputs, onSaveInputs, onResetTime, renderRules, onError } = options;
+  const script = config.kind === "script" ? config : null;
+  const { inputs } = config;
+  const readiness = inputReadiness(inputs, values);
+  const hasInputs = readiness.total > 0;
+  const missing = script
+    ? inputReadiness(Object.fromEntries(Object.entries(script.inputs ?? {}).filter(([, input]) => input.required)), values).missing
+    : readiness.missing;
+  const toggleBlocked = !script && missing > 0;
   const wrapper = document.createElement("details");
   wrapper.className = "config";
   wrapper.dataset.storageKey = storageKey;
-  wrapper.dataset.inputsMissing = String(inputsMissing);
+  wrapper.dataset.toggleBlocked = String(toggleBlocked);
   const collapsedKey = `${COLLAPSED_CONFIG_PREFIX}${storageKey}`;
   wrapper.open = localStorage.getItem(collapsedKey) !== "true";
   const summary = document.createElement("summary");
@@ -57,34 +94,49 @@ export function createConfigCard(
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.className = "config-toggle";
-  checkbox.checked = config.enabled && !inputsMissing;
-  checkbox.disabled = syncInProgress || inputsMissing;
-  if (inputsMissing) {
+  checkbox.checked = config.enabled && !toggleBlocked;
+  checkbox.disabled = syncInProgress || toggleBlocked;
+  if (toggleBlocked) {
     checkbox.title = "Fill in all inputs before enabling this config.";
   }
   checkbox.addEventListener("click", (event) => event.stopPropagation());
   checkbox.addEventListener("change", () => onToggle(checkbox));
-  summary.append(checkbox, createConfigTitle(config.name || config.sourceFile));
+  summary.append(checkbox, createConfigTitle(config.name || config.id));
   const actions = document.createElement("span");
   actions.className = "config-header-actions";
-  let editorControls: InputControls;
-  if (editingConfigId === config.id) {
-    const draftIndicator = document.createElement("span");
-    draftIndicator.className = "input-draft-indicator";
-    draftIndicator.textContent = "Unsaved";
-    draftIndicator.hidden = draftValues === null;
-    actions.append(draftIndicator);
-    actions.append(makeEditorAction("Save", () => onSaveInputs(editorControls, inputsMissing), syncInProgress));
-    actions.append(makeEditorAction("Cancel", onCancelInputs, syncInProgress));
-  } else if (config.inputs && Object.keys(config.inputs).length) {
+  let editorElement: HTMLElement | undefined;
+  if (inputs && hasInputs && editingConfigId === config.id) {
+    const indicator = document.createElement("span");
+    indicator.className = "input-draft-indicator";
+    indicator.textContent = "Unsaved";
+    indicator.hidden = draftValues === null;
+    const editor = createInputEditor(inputs, values, draftValues, (controls) => {
+      try {
+        indicator.hidden = !storeInputDraft(storageKey, inputs, values, collectRawInputValues(inputs, controls));
+        indicator.textContent = "Unsaved";
+        indicator.classList.remove("error");
+      } catch (error) {
+        indicator.hidden = false;
+        indicator.textContent = "Draft not saved";
+        indicator.classList.add("error");
+        onError(error);
+      }
+    }, onError);
+    editorElement = editor.element;
+    actions.append(
+      indicator,
+      makeEditorAction("Save", () => onSaveInputs(editor.controls, toggleBlocked), syncInProgress),
+      makeEditorAction("Cancel", onCancelInputs, syncInProgress)
+    );
+  } else if (inputs && hasInputs) {
     const editButton = document.createElement("button");
     editButton.type = "button";
     if (draftValues) {
       editButton.className = "inputs-button unsaved";
       editButton.textContent = "Inputs · Unsaved";
     } else {
-      editButton.className = `inputs-button ${readiness.missing ? "missing" : ""}`;
-      editButton.textContent = readiness.missing ? `Inputs · ${readiness.missing} missing` : `Inputs ${readiness.ready}/${readiness.total}`;
+      editButton.className = `inputs-button ${missing ? "missing" : ""}`;
+      editButton.textContent = missing ? `Inputs · ${missing} missing` : `Inputs ${readiness.ready}/${readiness.total}`;
     }
     editButton.disabled = syncInProgress || editingConfigId !== null;
     editButton.addEventListener("click", (event) => {
@@ -92,9 +144,8 @@ export function createConfigCard(
       event.stopPropagation();
       onEditInputs();
     });
-    const hasRelativeTime = Object.entries(config.inputs).some(([id, descriptor]) =>
-      descriptor.type === "relative-datetime" && isValidRelativeDatetimeInput(values[id]));
-    if (hasRelativeTime) {
+    if (onResetTime && Object.entries(inputs).some(([id, descriptor]) =>
+      descriptor.type === "relative-datetime" && isValidRelativeDatetimeInput(values[id]))) {
       const resetButton = document.createElement("button");
       resetButton.type = "button";
       resetButton.className = "reset-time-button";
@@ -121,43 +172,35 @@ export function createConfigCard(
     }
     actions.append(editButton);
   }
-  actions.append(createOpenFileButton(config.sourceFile, fileDetailsUrl, onError));
+  actions.append(createOpenFileButton(config.id, fileDetailsUrl, onError));
   summary.append(actions);
-  if (importError) summary.append(createImportWarning("Update failed. The previous version is used when enabled."));
+  if (importError) {
+    summary.append(createImportWarning(script && !script.version
+      ? "Script could not be loaded. Open the file for details."
+      : "Update failed. The previous version is kept."));
+  }
+  if (script?.launchError) summary.append(createImportWarning(`Could not start script: ${script.launchError}`));
   wrapper.append(summary);
-  if (editingConfigId === config.id) {
-    const inputs = config.inputs!;
-    const draftIndicator = summary.querySelector<HTMLElement>(".input-draft-indicator")!;
-    const editor = createInputEditor(inputs, values, draftValues, (controls) => {
-      try {
-        const hasDraft = storeInputDraft(storageKey, inputs, values, collectRawInputValues(inputs, controls));
-        draftIndicator.hidden = !hasDraft;
-        draftIndicator.textContent = "Unsaved";
-        draftIndicator.classList.remove("error");
-      } catch (error) {
-        draftIndicator.hidden = false;
-        draftIndicator.textContent = "Draft not saved";
-        draftIndicator.classList.add("error");
-        onError(error);
-      }
-    }, onError);
-    editorControls = editor.controls;
-    wrapper.append(editor.element);
+  if (script) {
+    const status = document.createElement("p");
+    status.className = "script-status";
+    status.textContent = getScriptStatus(script);
+    wrapper.append(status);
+  }
+  if (editorElement) {
+    wrapper.append(editorElement);
     return wrapper;
   }
   const rules = document.createElement("div");
   rules.className = "rules";
-  for (const rule of config.rules) {
-    rules.append(createRuleRow(rule, {
-      syncInProgress,
-      formatVersion: config.formatVersion,
-      onToggle: (checkbox) => onToggleRule(rule, checkbox),
-      onSelectResponse: (select) => onSelectResponse(rule, select),
-      onViewResponse: (responseId) => onViewResponse(rule, responseId)
-    }));
-  }
+  rules.append(...renderRules());
   wrapper.append(rules);
   return wrapper;
+}
+
+function getScriptStatus(script: ScriptCardConfig) {
+  if (!script.enabled) return script.pending ? "Enable to validate this script and load its inputs." : "Script disabled.";
+  return script.state === "waiting" ? "Waiting for required inputs." : "Script prepared. HTTP mocking is not connected yet.";
 }
 
 export function createInvalidFileCard(filename: string, fileDetailsUrl: string, onError: (error: unknown) => void) {

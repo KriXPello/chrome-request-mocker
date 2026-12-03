@@ -1,25 +1,26 @@
 import { z } from "../config/schema";
+import { folderRevisionSchema, scriptFilenameSchema, scriptRefSchema } from "../config/file-schema";
+import { preparedScriptSchema, scriptValuesSchema } from "../config/script-schema";
 
 export const OFFSCREEN_DOCUMENT_PATH = "offscreen-runtime/index.html";
 
 const RUNTIME_TARGET = "quickjs-runtime";
-const configIdSchema = z.string().min(1);
+export type ScriptRef = z.output<typeof scriptRefSchema>;
 const addressSchema = z.object({
   target: z.literal(RUNTIME_TARGET),
   requestId: z.string().min(1)
 });
-const statusCommandSchema = z.strictObject({ type: z.literal("status") });
-const vmCommandSchema = z.strictObject({
-  type: z.literal(["create", "dispose"]),
-  configId: configIdSchema
-});
 const requestSchema = z.discriminatedUnion("type", [
-  statusCommandSchema.extend(addressSchema.shape),
-  vmCommandSchema.extend(addressSchema.shape)
+  z.strictObject({ ...addressSchema.shape, type: z.literal("status") }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("prepare"), ref: scriptRefSchema, source: z.string(), values: scriptValuesSchema }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("activate"), refs: z.array(scriptRefSchema) }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("dispose"), ref: scriptRefSchema }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("prune"), folderRevision: folderRevisionSchema, filenames: z.array(scriptFilenameSchema) })
 ]);
 
 const replyAddress = { requestId: addressSchema.shape.requestId };
-const statusSchema = z.strictObject({ configIds: z.array(configIdSchema) });
+const statusSchema = z.strictObject({ type: z.literal("status"), active: z.array(scriptRefSchema) });
+const preparedSchema = z.strictObject({ type: z.literal("prepared"), script: preparedScriptSchema });
 const failureSchema = z.strictObject({
   ...replyAddress,
   ok: z.literal(false),
@@ -29,16 +30,16 @@ export const runtimeReplySchema = z.discriminatedUnion("ok", [
   z.strictObject({
     ...replyAddress,
     ok: z.literal(true),
-    result: z.union([statusSchema, z.null()])
+    result: z.union([statusSchema, preparedSchema, z.null()])
   }),
   failureSchema
 ]);
 
-type RuntimeCommand = z.output<typeof statusCommandSchema> | z.output<typeof vmCommandSchema>;
 type RuntimeFailure = z.output<typeof failureSchema>;
 export type RuntimeRequest = z.output<typeof requestSchema>;
+type CommandOf<T> = T extends RuntimeRequest ? Omit<T, "target" | "requestId"> : never;
+type RuntimeCommand = CommandOf<RuntimeRequest>;
 export type RuntimeReply = z.output<typeof runtimeReplySchema>;
-export type RuntimeStatus = z.output<typeof statusSchema>;
 
 export function createRuntimeRequest(command: RuntimeCommand): RuntimeRequest {
   return requestSchema.parse({
@@ -59,8 +60,11 @@ export function readRuntimeRequest(message: unknown): RuntimeRequest | RuntimeFa
 }
 
 export function isReplyTo(reply: RuntimeReply, request: RuntimeRequest): boolean {
-  return reply.requestId === request.requestId
-    && (!reply.ok || (reply.result !== null) === (request.type === "status"));
+  if (reply.requestId !== request.requestId) return false;
+  if (!reply.ok) return true;
+  if (request.type === "status") return reply.result?.type === "status";
+  if (request.type === "prepare") return reply.result?.type === "prepared";
+  return reply.result === null;
 }
 
 export function runtimeFailure(requestId: string, error: unknown): RuntimeFailure {

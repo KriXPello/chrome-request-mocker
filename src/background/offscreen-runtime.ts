@@ -3,35 +3,43 @@ import {
   createRuntimeRequest,
   isReplyTo,
   runtimeReplySchema,
-  type RuntimeRequest,
-  type RuntimeStatus
+  type ScriptRef,
+  type RuntimeRequest
 } from "../offscreen-runtime/protocol";
+import type { ScriptValues } from "../config/script-schema";
 
-let preparing: Promise<RuntimeStatus> | undefined;
+let openingDocument: Promise<void> | undefined;
 
-export function prepareScriptRuntime(): Promise<RuntimeStatus> {
-  preparing ??= prepareOffscreenWorker().finally(() => {
-    preparing = undefined;
+function ensureOffscreenDocument() {
+  return openingDocument ??= openOffscreenDocument().finally(() => {
+    openingDocument = undefined;
   });
-  return preparing;
 }
 
-export async function createScriptVm(configId: string): Promise<void> {
-  const request = createRuntimeRequest({ type: "create", configId });
-  await prepareScriptRuntime();
-  await sendRuntimeRequest(request);
+export async function prepareScript(ref: ScriptRef, source: string, values: ScriptValues) {
+  const request = createRuntimeRequest({ type: "prepare", ref, source, values });
+  await ensureOffscreenDocument();
+  const result = await sendRuntimeRequest(request);
+  if (result?.type !== "prepared") throw new Error("QuickJS Worker did not return a prepared script.");
+  return result.script;
 }
 
-export async function disposeScriptVm(configId: string): Promise<void> {
-  await sendRuntimeRequest(createRuntimeRequest({ type: "dispose", configId }));
+export async function activateScripts(refs: ScriptRef[]) {
+  await sendRuntimeRequest(createRuntimeRequest({ type: "activate", refs }));
 }
 
-async function prepareOffscreenWorker(): Promise<RuntimeStatus> {
-  const contexts = await chrome.runtime.getContexts({
-    contextTypes: ["OFFSCREEN_DOCUMENT"],
-    documentUrls: [chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH)]
-  });
+export async function disposeScript(ref: ScriptRef) {
+  await sendRuntimeRequest(createRuntimeRequest({ type: "dispose", ref }));
+}
 
+export async function pruneScripts(folderRevision: number, filenames: string[]) {
+  if ((await getOffscreenContexts()).length) {
+    await sendRuntimeRequest(createRuntimeRequest({ type: "prune", folderRevision, filenames }));
+  }
+}
+
+async function openOffscreenDocument() {
+  const contexts = await getOffscreenContexts();
   if (contexts.length === 0) {
     await chrome.offscreen.createDocument({
       url: OFFSCREEN_DOCUMENT_PATH,
@@ -39,15 +47,16 @@ async function prepareOffscreenWorker(): Promise<RuntimeStatus> {
       justification: "Host an isolated QuickJS worker for script configurations."
     });
   }
-
-  const status = await sendRuntimeRequest(createRuntimeRequest({ type: "status" }));
-  if (status === null) {
-    throw new Error("QuickJS Worker did not return a status.");
-  }
-  return status;
 }
 
-async function sendRuntimeRequest(request: RuntimeRequest): Promise<RuntimeStatus | null> {
+function getOffscreenContexts() {
+  return chrome.runtime.getContexts({
+    contextTypes: ["OFFSCREEN_DOCUMENT"],
+    documentUrls: [chrome.runtime.getURL(OFFSCREEN_DOCUMENT_PATH)]
+  });
+}
+
+async function sendRuntimeRequest(request: RuntimeRequest) {
   const message: unknown = await chrome.runtime.sendMessage(request);
   const reply = runtimeReplySchema.safeParse(message);
   if (!reply.success || !isReplyTo(reply.data, request)) {

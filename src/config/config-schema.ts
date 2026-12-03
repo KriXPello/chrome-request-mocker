@@ -1,17 +1,9 @@
-import { z } from "./schema";
+import { nonEmptyStringSchema, z } from "./schema";
 import { isValidHttpText } from "./http";
 import { inputDescriptorsSchema } from "./input-schema";
-import { baseResponseSchema, baseRuleSchema, createRuleSchema } from "./rule-schema";
+import { baseResponseSchema, baseRuleSchema, createRuleSchema, httpTokenSchema, importMethodsSchema } from "./rule-schema";
 import { VARIABLE_NAME_PATTERN } from "./templates";
 import type { MockResponse } from "../types";
-
-const nonEmptyString = z
-  .string()
-  .refine((value) => Boolean(value.trim()), "must be a non-empty string");
-
-const httpToken = z
-  .string()
-  .regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, "must be a valid HTTP token");
 
 const httpText = z.string().refine(isValidHttpText, "must be valid HTTP text");
 
@@ -37,7 +29,7 @@ const conditionValueSchema = z
 const conditionsSchema = z
   .array(
     z
-      .record(nonEmptyString, conditionValueSchema)
+      .record(nonEmptyStringSchema, conditionValueSchema)
       .refine((value) => Object.keys(value).length > 0, "must be a non-empty object")
   )
   .nonempty();
@@ -46,7 +38,7 @@ const responseFieldsSchema = baseResponseSchema
   .extend({
     status: baseResponseSchema.shape.status.default(200),
     statusText: httpText.default(""),
-    headers: z.record(httpToken, httpText).optional()
+    headers: z.record(httpTokenSchema, httpText).optional()
   })
   .refine(
     (response) => ![204, 205, 304].includes(response.status) || response.body === null,
@@ -70,23 +62,19 @@ const responseSchema = responseFieldsSchema.transform(normalizeResponse);
 
 const responseVariantSchema = responseFieldsSchema
   .safeExtend({
-    id: nonEmptyString,
-    name: nonEmptyString.optional()
+    id: nonEmptyStringSchema,
+    name: nonEmptyStringSchema.optional()
   })
   .transform(normalizeResponse);
 
 const ruleFieldsSchema = baseRuleSchema.extend({
-  id: nonEmptyString,
+  id: nonEmptyStringSchema,
   pattern: z.string().min(1),
-  methods: z
-    .array(httpToken)
-    .nonempty()
-    .transform((values) => [...new Set(values.map((value) => value.toUpperCase()))])
-    .optional(),
+  methods: importMethodsSchema,
   delay: baseRuleSchema.shape.delay.default(0),
   queryMap: z
     .record(
-      nonEmptyString,
+      nonEmptyStringSchema,
       z.string().regex(VARIABLE_NAME_PATTERN, "invalid variable name")
     )
     .optional()

@@ -27,19 +27,21 @@ function globSource(text: string): string {
   return source;
 }
 
-export function compilePattern(text: string, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string): string {
+export function compilePattern(text: string, inputs: TemplateNamespace | undefined, values: Record<string, JsonValue>, location: string) {
   let source = "";
+  const patternParams: string[] = [];
   for (const part of parsePatternParts(text, inputs, location)) {
     if ("id" in part) {
       source += escapeRegExp(String(values[part.id]));
     } else if ("capture" in part) {
+      patternParams.push(part.capture);
       if (part.wildcard) source += "([\\s\\S]*)";
       else source += "([^/]+)";
     } else {
       source += globSource(part.literal);
     }
   }
-  return `^${source}$`;
+  return { matcherSource: `^${source}$`, patternParams };
 }
 
 export function getPatternParams(text: string, inputs: TemplateNamespace | undefined, location: string): string[] {

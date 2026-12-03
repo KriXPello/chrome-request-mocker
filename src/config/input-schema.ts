@@ -3,7 +3,7 @@ import { resolveInputDefault } from "./inputs";
 import { z } from "./schema";
 import { VARIABLE_NAME_PATTERN } from "./templates";
 
-const inputIdSchema = z.string().regex(VARIABLE_NAME_PATTERN, "invalid input id");
+export const inputIdSchema = z.string().regex(VARIABLE_NAME_PATTERN, "invalid input id");
 const inputTypeSchema = z.enum(["string", "number", "boolean", "datetime", "relative-datetime"], "invalid input type")
   .nullish().transform((type) => type ?? "string");
 

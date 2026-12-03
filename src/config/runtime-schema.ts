@@ -1,5 +1,5 @@
 import { z } from "./schema";
-import { baseResponseSchema, baseRuleSchema, createRuleSchema } from "./rule-schema";
+import { baseResponseSchema, baseRuleSchema, createRuleSchema, matcherFields } from "./rule-schema";
 import type { RuntimeConfig } from "../types";
 
 // Snapshots are already normalized; validate their transport shape without applying import defaults.
@@ -45,8 +45,7 @@ const valueTemplateSchema = z.object({
 });
 
 const ruleFieldsSchema = baseRuleSchema.extend({
-  matcherSource: z.string(),
-  patternParams: z.array(z.string()),
+  ...matcherFields,
   valueTemplates: z.array(valueTemplateSchema).optional(),
   responseFormatVersion: z.int().nonnegative(),
   configId: z.string(),
