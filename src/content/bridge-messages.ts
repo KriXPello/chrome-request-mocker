@@ -1,6 +1,7 @@
 import { z } from "../config/schema";
 import { runtimeConfigSchema } from "../config/runtime-schema";
-import type { BridgeMessage } from "../types";
+import { scriptOutcomeSchema, scriptRequestSchema } from "../config/script-http";
+import { callIdSchema } from "../offscreen-runtime/client-protocol";
 
 export const BRIDGE_SOURCE = "__LOCAL_MOCK_EXTENSION_V1__";
 
@@ -44,8 +45,25 @@ const bridgeMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("INTERCEPTION_STATUS"),
     requestId: requestIdSchema,
     installed: z.boolean()
+  }),
+  envelopeSchema.extend({
+    type: z.literal("SCRIPT_REQUEST"),
+    callId: callIdSchema,
+    revision: revisionSchema,
+    request: scriptRequestSchema
+  }),
+  envelopeSchema.extend({
+    type: z.literal("SCRIPT_CANCEL"),
+    callId: callIdSchema
+  }),
+  envelopeSchema.extend({
+    type: z.literal("SCRIPT_RESPONSE"),
+    callId: callIdSchema,
+    outcome: scriptOutcomeSchema
   })
-]) satisfies z.ZodType<BridgeMessage>;
+]);
+
+export type BridgeMessage = z.output<typeof bridgeMessageSchema>;
 
 export function parseBridgeMessage(value: unknown): BridgeMessage | null {
   try {

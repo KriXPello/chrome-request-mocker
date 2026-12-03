@@ -38,6 +38,12 @@ export async function pruneScripts(folderRevision: number, filenames: string[]) 
   }
 }
 
+export async function refreshScriptAccess() {
+  if ((await getOffscreenContexts()).length) {
+    await sendRuntimeRequest(createRuntimeRequest({ type: "refreshClients" }));
+  }
+}
+
 async function openOffscreenDocument() {
   const contexts = await getOffscreenContexts();
   if (contexts.length === 0) {

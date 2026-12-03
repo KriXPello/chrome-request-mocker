@@ -15,3 +15,4 @@ export const configFilenameSchema = filenameSchema.refine(isConfigFilename);
 export const scriptFilenameSchema = filenameSchema.refine(isScriptFilename);
 export const scriptFileFields = { folderRevision: folderRevisionSchema, filename: scriptFilenameSchema };
 export const scriptRefSchema = z.strictObject({ ...scriptFileFields, version: z.uuid() });
+export type ScriptRef = z.output<typeof scriptRefSchema>;

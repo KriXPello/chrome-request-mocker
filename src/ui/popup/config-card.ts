@@ -200,7 +200,7 @@ export function createConfigCard(
 
 function getScriptStatus(script: ScriptCardConfig) {
   if (!script.enabled) return script.pending ? "Enable to validate this script and load its inputs." : "Script disabled.";
-  return script.state === "waiting" ? "Waiting for required inputs." : "Script prepared. HTTP mocking is not connected yet.";
+  return script.state === "waiting" ? "Waiting for required inputs." : "Script ready.";
 }
 
 export function createInvalidFileCard(filename: string, fileDetailsUrl: string, onError: (error: unknown) => void) {

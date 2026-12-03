@@ -394,6 +394,7 @@ async function updateVariant(filename: string, rule: StoredScriptRule, select: H
   await updateRuleSelection(select, previous, async (selected) => {
     await setScriptVariantId(filename, rule.id, selected, folderRevision);
     rule.selectedVariantId = selected;
+    await notifyRuntimeConfig();
   });
 }
 

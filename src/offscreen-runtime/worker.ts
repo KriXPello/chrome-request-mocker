@@ -41,6 +41,11 @@ async function handleRequest(request: RuntimeRequest): Promise<RuntimeReply> {
       case "prune":
         await scripts.prune(request.folderRevision, request.filenames);
         break;
+      case "invoke":
+        return { requestId, ok: true, result: { type: "response", ...await scripts.invoke(request) } };
+      case "cancel":
+        scripts.cancel(request.ref, request.callId);
+        break;
     }
     return { requestId, ok: true, result: null };
   } catch (error) {

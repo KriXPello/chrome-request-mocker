@@ -1,4 +1,5 @@
 import type { PreparedScript } from "./config/script-schema";
+import type { RuntimeScriptRule } from "./config/runtime-schema";
 export type { SyncMeta } from "./sync/config-messages";
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
@@ -122,11 +123,13 @@ export type ResolvedRule = Rule & {
   patternParams: string[];
   valueTemplates?: ValueTemplate[];
 }
-export type RuntimeRule = ResolvedRule & {
+export type RuntimeJsonRule = ResolvedRule & {
+  kind: "json";
   responseFormatVersion: number;
   configId: string;
   ruleId: string;
 }
+export type RuntimeRule = RuntimeJsonRule | RuntimeScriptRule;
 export interface RuntimeConfig { rules: RuntimeRule[]; logging: LoggingSettings }
 export type RuntimeConfigResult = {
   ok: true;
@@ -139,9 +142,3 @@ export type ConfigPayload = { ok: true; config: RuntimeConfig } | { ok: false; e
 export interface UpdateResult { ok: boolean; error?: string }
 export interface RuntimeUpdateMessage { type: "RUNTIME_CONFIG_UPDATE"; revision: number }
 export type BackgroundMessage = { type: "GET_RUNTIME_CONFIG" | "RUNTIME_CONFIG_UPDATED" | "SITE_ACCESS_UPDATED" };
-export type BridgeMessage =
-  | { source: string; type: "BRIDGE_READY" | "INTERCEPTOR_READY" }
-  | { source: string; type: "CONFIG"; payload: ConfigPayload; revision: number }
-  | { source: string; type: "CONFIG_APPLIED"; revision: number }
-  | { source: string; type: "GET_INTERCEPTION_STATUS"; requestId: string }
-  | { source: string; type: "INTERCEPTION_STATUS"; requestId: string; installed: boolean };

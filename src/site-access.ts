@@ -20,11 +20,14 @@ export function sitePermissionPattern(value: string) {
 }
 
 export async function hasSiteAccess(sender: chrome.runtime.MessageSender) {
-  if (sender.id !== chrome.runtime.id || !sender.tab || sender.origin === "null") return false;
+  if (sender.id !== chrome.runtime.id || !sender.tab) return false;
+  return hasOriginAccess(sender.origin ?? sender.url);
+}
+
+export async function hasOriginAccess(origin: string | undefined) {
+  if (origin === undefined) return false;
   let site: string;
   try {
-    const origin = sender.origin || sender.url;
-    if (origin === undefined) return false;
     site = sitePermissionPattern(origin);
   } catch {
     return false;

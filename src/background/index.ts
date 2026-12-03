@@ -1,9 +1,12 @@
 import { loadRuntimeConfig } from "./runtime-config";
 import { syncSiteScripts } from "./site-access";
-import { hasSiteAccess } from "../site-access";
-import type { BackgroundMessage, ConfigPayload, RuntimeUpdateMessage, UpdateResult } from "../types";
+import { hasOriginAccess, hasSiteAccess } from "../site-access";
+import type { ConfigPayload, RuntimeUpdateMessage, UpdateResult } from "../types";
 import { configCommandSchema, type ConfigCommandReply } from "../sync/config-messages";
 import { manageConfigs, restoreScriptsOnStartup } from "./script-configs";
+import { refreshScriptAccess } from "./offscreen-runtime";
+import { OFFSCREEN_DOCUMENT_PATH } from "../offscreen-runtime/protocol";
+import { authorizeScriptClientSchema } from "../offscreen-runtime/client-protocol";
 
 let runtimeRevision = 0;
 let updateQueue: Promise<unknown> = Promise.resolve();
@@ -14,7 +17,10 @@ refreshActionBadge().catch((error) => {
 });
 
 chrome.permissions.onAdded.addListener(updateSiteAccess);
-chrome.permissions.onRemoved.addListener(updateSiteAccess);
+chrome.permissions.onRemoved.addListener(() => {
+  recheckScriptAccess();
+  updateSiteAccess();
+});
 updateSiteAccess();
 chrome.runtime.onStartup.addListener(restoreEnabledScripts);
 chrome.runtime.onInstalled.addListener(({ reason }) => {
@@ -22,36 +28,39 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse: (response: BackgroundReply) => void) => {
-  const type = (message as Partial<BackgroundMessage> | null | undefined)?.type;
+  const type = message && typeof message === "object" && "type" in message ? message.type : undefined;
   let result: Promise<BackgroundReply>;
   if (type === "GET_RUNTIME_CONFIG") {
     result = getRuntimeConfig(sender);
-  } else if (type === "RUNTIME_CONFIG_UPDATED") {
-    result = queueUpdate(broadcastRuntimeConfig);
-  } else if (type === "SITE_ACCESS_UPDATED") {
-    result = queueUpdate(synchronizeSiteAccess);
+  } else if (type === "AUTHORIZE_SCRIPT_CLIENT") {
+    if (sender.tab || !isExtensionPage(sender, OFFSCREEN_DOCUMENT_PATH)) return;
+    const client = authorizeScriptClientSchema.safeParse(message);
+    if (!client.success) return;
+    result = hasOriginAccess(client.data.origin).then((ok) => ({ ok }));
   } else {
-    if (!isConfigManager(sender)) return;
-    const command = configCommandSchema.safeParse(message);
-    if (!command.success) return;
-    const data = command.data;
-    result = queueUpdate(async () => {
-      try {
-        return await manageConfigs(data);
-      } finally {
-        if (data.type === "SYNC_CONFIG_FILES" || data.type === "CONFIG_FOLDER_CHANGED" ||
-          data.type === "SET_ALL_CONFIGS_ENABLED") await broadcastRuntimeConfig();
-      }
-    });
+    if (!isExtensionPage(sender, "ui/popup/index.html") && !isExtensionPage(sender, "ui/settings/index.html")) return;
+    if (type === "RUNTIME_CONFIG_UPDATED" || type === "SITE_ACCESS_UPDATED") {
+      result = queueUpdate(type === "RUNTIME_CONFIG_UPDATED" ? broadcastRuntimeConfig : synchronizeSiteAccess);
+    } else {
+      const command = configCommandSchema.safeParse(message);
+      if (!command.success) return;
+      result = queueUpdate(async () => {
+        try {
+          return await manageConfigs(command.data);
+        } finally {
+          await broadcastRuntimeConfig();
+        }
+      });
+    }
   }
   result.then(sendResponse, (error: Error) => sendResponse({ ok: false, error: error.message }));
   return true;
 });
 
-function isConfigManager(sender: chrome.runtime.MessageSender) {
+function isExtensionPage(sender: chrome.runtime.MessageSender, path: string) {
   const origin = chrome.runtime.getURL("").slice(0, -1);
-  return sender.id === chrome.runtime.id && (sender.origin === undefined || sender.origin === origin) &&
-    (sender.url === `${origin}/ui/popup/index.html` || sender.url === `${origin}/ui/settings/index.html`);
+  return sender.id === chrome.runtime.id && (sender.origin === undefined || sender.origin === origin)
+    && sender.url === chrome.runtime.getURL(path);
 }
 
 function queueUpdate<T>(update: () => Promise<T>): Promise<T> {
@@ -61,8 +70,20 @@ function queueUpdate<T>(update: () => Promise<T>): Promise<T> {
 }
 
 function restoreEnabledScripts() {
-  queueUpdate(restoreScriptsOnStartup).catch((error) => {
+  queueUpdate(async () => {
+    try {
+      await restoreScriptsOnStartup();
+    } finally {
+      await broadcastRuntimeConfig();
+    }
+  }).catch((error) => {
     console.warn("Could not start enabled script configs.", error);
+  });
+}
+
+function recheckScriptAccess() {
+  refreshScriptAccess().catch((error) => {
+    console.warn("Could not update script HTTP site access.", error);
   });
 }
 

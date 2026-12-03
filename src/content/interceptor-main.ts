@@ -1,21 +1,20 @@
-import { BRIDGE_SOURCE, parseBridgeMessage } from "./bridge-messages";
-import { matchRule, prepareRule, urlForMatching } from "./matching";
-import { prepareJsonResponse } from "./json-response";
-import type { MatchRequest, PreparedRule } from "./matching";
+import { BRIDGE_SOURCE, parseBridgeMessage, type BridgeMessage } from "./bridge-messages";
+import { findMock, prepareRules, type MockMatch } from "./match-mock";
+import { abortError, createScriptRequests, isExposedRequestHeader, normalizeMethod, readFetchRequest, readXhrRequest } from "./script-request";
+import type { ScriptResponse } from "../config/script-http";
 import type { PreparedJsonResponse } from "./json-response";
 import type {
-  BridgeMessage,
   JsonValue,
-  MockResponse,
   RuntimeConfig
 } from "../types";
 
 interface PreparedConfig extends Omit<RuntimeConfig, "rules"> {
-  rules: PreparedRule[];
+  revision: number;
+  rules: ReturnType<typeof prepareRules>;
 }
 
-type ResponseConfig = Pick<MockResponse, "body" | "headers" | "status" | "statusText">;
-type RequestOutcome = "request" | "response" | "abort" | "timeout";
+type ResponseConfig = Omit<ScriptResponse, "body"> & { statusText: string; body: JsonValue };
+type RequestOutcome = "request" | "response" | "abort" | "timeout" | "error";
 type CompletionOutcome = Exclude<RequestOutcome, "request">;
 
 interface MockRequest {
@@ -23,7 +22,7 @@ interface MockRequest {
   transport: "fetch" | "XHR";
   method: string;
   url: string;
-  rule: PreparedJsonResponse;
+  match: MockMatch;
 }
 
 interface RequestLogDetails {
@@ -34,7 +33,8 @@ interface RequestLogDetails {
   configId: string | null;
   ruleId: string | null;
   responseId: string | null;
-  delay: { resolved: number; min: number; max: number };
+  delay?: { resolved: number; min: number; max: number };
+  error?: string;
   response?: ResponseConfig;
 }
 
@@ -50,7 +50,6 @@ interface XhrMockState {
 
 interface XhrMetadata {
   url: string;
-  matchingUrl: string;
   method: string;
   async: boolean;
   aborted: boolean;
@@ -61,6 +60,9 @@ interface XhrMetadata {
   state: XhrMockState | null;
   request: MockRequest | null;
   outcome: CompletionOutcome | null;
+  headers: Headers;
+  sent: boolean;
+  script: AbortController | null;
 }
 
 (() => {
@@ -84,6 +86,7 @@ interface XhrMetadata {
   let preparedConfig: PreparedConfig | null = null;
   let latestBridgeRevision = -1;
   let nextRequestId = 0;
+  const scriptRequests = createScriptRequests();
   // The Promise executor assigns this synchronously before messages or timers can settle config.
   let resolveConfig!: (config: PreparedConfig | null) => void;
 
@@ -117,6 +120,10 @@ interface XhrMetadata {
         requestId: message.requestId,
         installed: interceptorInstalled
       } satisfies BridgeMessage, "*");
+      return;
+    }
+    if (message.type === "SCRIPT_RESPONSE") {
+      scriptRequests.receive(message.callId, message.outcome);
       return;
     }
     if (message.type !== "CONFIG") return;
@@ -177,20 +184,7 @@ interface XhrMetadata {
 
   function prepareConfig(config: RuntimeConfig | null): PreparedConfig {
     const logging = config?.logging ?? { mode: "short", includeResponse: false };
-    if (!config || !Array.isArray(config.rules)) {
-      return { rules: [], logging };
-    }
-
-    const rules: PreparedRule[] = [];
-    for (const rule of config.rules) {
-      try {
-        rules.push(prepareRule(rule));
-      } catch (error) {
-        console.warn(`[Chrome Request Mocker] Invalid pattern ${JSON.stringify(rule.pattern)}:`, error);
-      }
-    }
-
-    return { rules, logging };
+    return { revision: latestBridgeRevision, rules: prepareRules(config?.rules ?? []), logging };
   }
 
   function absoluteUrl(input: RequestInfo | URL) {
@@ -198,24 +192,10 @@ interface XhrMetadata {
       if (input instanceof Request) {
         return input.url;
       }
-      return new URL(String(input), window.location.href).href;
+      return new URL(String(input), document.baseURI).href;
     } catch {
       return String(input);
     }
-  }
-
-  function findMockResponse(config: PreparedConfig | null, request: MatchRequest): PreparedJsonResponse | null {
-    for (const rule of config?.rules ?? []) {
-      try {
-        const match = matchRule(rule, request);
-        if (!match) continue;
-        const response = prepareJsonResponse(match);
-        if (response) return response;
-      } catch (error) {
-        console.warn(`[Chrome Request Mocker] Skipping ${rule.configId}/${rule.id}:`, error);
-      }
-    }
-    return null;
   }
 
   function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
@@ -247,10 +227,6 @@ interface XhrMetadata {
     });
   }
 
-  function abortError() {
-    return new DOMException("The operation was aborted.", "AbortError");
-  }
-
   function responseForRule(rule: PreparedJsonResponse): ResponseConfig {
     const response = rule.response;
     return {
@@ -261,17 +237,17 @@ interface XhrMetadata {
     };
   }
 
-  function beginMockRequest(transport: MockRequest["transport"], method: string, url: string, rule: PreparedJsonResponse) {
-    const request = { id: ++nextRequestId, transport, method, url, rule };
+  function beginMockRequest(transport: MockRequest["transport"], method: string, url: string, match: MockMatch) {
+    const request = { id: ++nextRequestId, transport, method, url, match };
     logMockRequest(request, "request");
     return request;
   }
 
-  function logMockRequest(request: MockRequest, outcome: RequestOutcome) {
+  function logMockRequest(request: MockRequest, outcome: RequestOutcome, scriptResponse?: ResponseConfig, error?: unknown) {
     // A request can only be mocked after a prepared config supplied its matching rule.
     const logging = preparedConfig!.logging;
     if (logging.mode === "off") return;
-    const { id, transport, method, url, rule } = request;
+    const { id, transport, method, url, match } = request;
     let path = url;
     let parsedUrl;
     try {
@@ -280,8 +256,10 @@ interface XhrMetadata {
     } catch {
       // Keep the original URL if it cannot be parsed.
     }
-    const response = rule.response;
-    const responseName = response.name ?? response.id;
+    const rule = match.kind === "json" ? match : match.rule;
+    const variant = match.kind === "json" ? match.response : match.rule.variant;
+    const response = match.kind === "json" ? match.response : scriptResponse;
+    const responseName = variant?.name ?? variant?.id;
     let eventName;
     let result = "";
     switch (outcome) {
@@ -290,7 +268,7 @@ interface XhrMetadata {
         break;
       case "response":
         eventName = "Response";
-        result = ` → [${response.status}]`;
+        result = ` → [${response?.status}]`;
         if (responseName) result += `: ${JSON.stringify(responseName)}`;
         break;
       case "abort":
@@ -299,11 +277,16 @@ interface XhrMetadata {
       case "timeout":
         eventName = "Timeout";
         break;
+      case "error":
+        eventName = "Error";
+        result = ` → ${error instanceof Error ? error.message : String(error)}`;
+        break;
     }
-    const delayMs = Math.round(rule.delay);
-    const summary = `[Mock #${id}] ${eventName} ${transport} ${method} ${path}${result} · delay ${delayMs} ms`;
+    const delayMs = match.kind === "json" ? Math.round(match.delay) : undefined;
+    const summary = `[Mock #${id}] ${eventName} ${transport} ${method} ${path}${result}` +
+      (delayMs === undefined ? "" : ` · delay ${delayMs} ms`);
     let loggedResponse: ResponseConfig | undefined;
-    if (logging.includeResponse && outcome === "request") {
+    if (logging.includeResponse && response && outcome === (match.kind === "json" ? "request" : "response")) {
       let body = null;
       if (method !== "HEAD" && ![204, 205, 304].includes(response.status)) {
         body = structuredClone(response.body);
@@ -331,9 +314,6 @@ interface XhrMetadata {
         return [key, values];
       }));
     }
-    const { configuredDelay } = rule;
-    const min = typeof configuredDelay === "object" ? configuredDelay.min : configuredDelay;
-    const max = typeof configuredDelay === "object" ? configuredDelay.max : configuredDelay;
     const details: RequestLogDetails = {
       requestId: id,
       event: outcome,
@@ -341,9 +321,15 @@ interface XhrMetadata {
       request: { method, url, query },
       configId: rule.configId ?? null,
       ruleId: rule.ruleId ?? rule.id ?? null,
-      responseId: response.id ?? null,
-      delay: { resolved: delayMs, min, max }
+      responseId: variant?.id ?? null
     };
+    if (match.kind === "json" && delayMs !== undefined) {
+      const { configuredDelay } = match;
+      const min = typeof configuredDelay === "object" ? configuredDelay.min : configuredDelay;
+      const max = typeof configuredDelay === "object" ? configuredDelay.max : configuredDelay;
+      details.delay = { resolved: delayMs, min, max };
+    }
+    if (outcome === "error") details.error = error instanceof Error ? error.message : String(error);
     if (loggedResponse) details.response = loggedResponse;
     console.debug(summary, details);
   }
@@ -360,54 +346,75 @@ interface XhrMetadata {
       const config = configLoaded ? preparedConfig : await configReady;
       const url = absoluteUrl(input);
       const method = effectiveFetchMethod(input, init);
-      const rule = findMockResponse(config, { method, url, matchingUrl: urlForMatching(url) });
+      const match = findMock(config?.rules, method, url);
 
-      if (!rule) {
+      if (!match) {
         // Use the wrapper's call tuple without dropping extra arguments or filling in omitted ones.
         return nativeFetch.apply(this, arguments as IArguments & Parameters<typeof nativeFetch>);
       }
 
-      const request = beginMockRequest("fetch", method, url, rule);
+      const request = beginMockRequest("fetch", method, url, match);
       const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      if (match.kind === "script") {
+        const scriptSignal = init?.signal === null ? undefined : signal;
+        try {
+          const data = await readFetchRequest(input, init, scriptSignal);
+          const reply = await scriptRequests.invoke(config!.revision, data, scriptSignal);
+          const responseConfig = { ...reply, statusText: "" };
+          const response = makeFetchResponse(responseConfig, reply.body, data.method, url);
+          logMockRequest(request, "response", responseConfig);
+          return response;
+        } catch (error) {
+          logMockRequest(request, scriptSignal?.aborted ? "abort" : "error", undefined, error);
+          throw error;
+        }
+      }
+
       try {
-        await sleep(rule.delay, signal);
+        await sleep(match.delay, signal);
       } catch (error) {
         // sleep rejects with a DOMException on abort; only its name is inspected here.
         if ((error as { name?: unknown }).name === "AbortError") logMockRequest(request, "abort");
         throw error;
       }
 
-      const responseConfig = responseForRule(rule);
-      const body = method === "HEAD" || [204, 205, 304].includes(responseConfig.status)
-        ? undefined
-        : JSON.stringify(responseConfig.body);
-      const response = new Response(body, {
-        status: responseConfig.status,
-        statusText: responseConfig.statusText,
-        headers: responseConfig.headers
-      });
-
-      try {
-        Object.defineProperty(response, "url", {
-          value: url,
-          configurable: true
-        });
-      } catch {
-        // Non-essential; a constructed Response normally has an empty URL.
-      }
-
+      const responseConfig = responseForRule(match);
+      const response = makeFetchResponse(responseConfig, JSON.stringify(responseConfig.body), method, url);
       logMockRequest(request, "response");
       return response;
     };
   }
 
+  function bodyless(method: string, status: number) {
+    return method === "HEAD" || status === 204 || status === 205 || status === 304;
+  }
+
+  function makeFetchResponse(responseConfig: ResponseConfig, text: string | null, method: string, url: string) {
+    const response = new Response(bodyless(method, responseConfig.status) ? null : text, {
+      status: responseConfig.status,
+      statusText: responseConfig.statusText,
+      headers: responseConfig.headers
+    });
+
+    try {
+      Object.defineProperty(response, "url", {
+        value: url,
+        configurable: true
+      });
+    } catch {
+      // Non-essential; a constructed Response normally has an empty URL.
+    }
+
+    return response;
+  }
+
   function effectiveFetchMethod(input: RequestInfo | URL, init?: RequestInit) {
     if (init && init.method !== undefined) {
-      return String(init.method).toUpperCase();
+      return normalizeMethod(String(init.method));
     }
 
     if (input instanceof Request) {
-      return input.method.toUpperCase();
+      return input.method;
     }
 
     return "GET";
@@ -422,6 +429,7 @@ interface XhrMetadata {
     const nativeOpen = NativeXHR.prototype.open;
     const nativeSend = NativeXHR.prototype.send;
     const nativeAbort = NativeXHR.prototype.abort;
+    const nativeSetRequestHeader = NativeXHR.prototype.setRequestHeader;
     const metadata = new WeakMap<XMLHttpRequest, XhrMetadata>();
 
     const mockOwnProperties = [
@@ -449,14 +457,11 @@ interface XhrMetadata {
       user?: string | null,
       password?: string | null
     ) {
-      clearMockProperties(this, mockOwnProperties);
-
-      const result = nativeOpen.call(this, method, url, async, user, password);
+      const previous = metadata.get(this);
       const requestUrl = absoluteUrl(url);
-      metadata.set(this, {
+      const meta: XhrMetadata = {
         url: requestUrl,
-        matchingUrl: urlForMatching(requestUrl),
-        method: String(method || "GET").toUpperCase(),
+        method: normalizeMethod(String(method)),
         async: async !== false,
         aborted: false,
         delegated: false,
@@ -465,10 +470,45 @@ interface XhrMetadata {
         timeoutTimer: null,
         state: null,
         request: null,
-        outcome: null
-      });
+        outcome: null,
+        headers: new Headers(),
+        sent: false,
+        script: null
+      };
+      // Native open dispatches readystatechange synchronously. A site may set
+      // request headers in that event, and those belong to the new request.
+      clearMockProperties(this, mockOwnProperties);
+      metadata.set(this, meta);
+      try {
+        nativeOpen.call(this, method, url, async, user, password);
+      } catch (error) {
+        if (metadata.get(this) === meta) {
+          if (previous) {
+            metadata.set(this, previous);
+            if (previous.state) installMockProperties(this, previous.state);
+          } else {
+            metadata.delete(this);
+          }
+        }
+        throw error;
+      }
 
-      return result;
+      if (previous) {
+        previous.aborted = true;
+        clearXhrTimers(previous);
+        previous.script?.abort();
+      }
+    };
+
+    NativeXHR.prototype.setRequestHeader = function localMockSetRequestHeader(this: XMLHttpRequest, name: string, value: string) {
+      const meta = metadata.get(this);
+      if (meta?.sent && !meta.delegated) throw new DOMException("The request has already been sent.", "InvalidStateError");
+      const headerName = String(name);
+      const headerValue = String(value);
+      nativeSetRequestHeader.call(this, headerName, headerValue);
+      if (meta && isExposedRequestHeader(headerName, headerValue)) {
+        meta.headers.append(headerName, headerValue);
+      }
     };
 
     NativeXHR.prototype.send = function localMockSend(
@@ -478,9 +518,10 @@ interface XhrMetadata {
       const xhr = this;
       const meta = metadata.get(xhr);
 
-      if (!meta) {
+      if (!meta || meta.delegated) {
         return nativeSend.call(xhr, body);
       }
+      if (meta.sent) throw new DOMException("The request has already been sent.", "InvalidStateError");
 
       if (!meta.async) {
         if (!configLoaded) {
@@ -490,37 +531,46 @@ interface XhrMetadata {
           );
         }
 
-        const rule = findMockResponse(preparedConfig, meta);
-        if (!rule) {
+        const match = findMock(preparedConfig?.rules, meta.method, meta.url);
+        if (!match) {
           meta.delegated = true;
           return nativeSend.call(xhr, body);
         }
+        if (match.kind === "script") {
+          throw new DOMException("Script mocks are not supported for synchronous XMLHttpRequest.", "NotSupportedError");
+        }
 
+        meta.sent = true;
         meta.mocked = true;
-        meta.request = beginMockRequest("XHR", meta.method, meta.url, rule);
-        const end = performance.now() + rule.delay;
+        meta.request = beginMockRequest("XHR", meta.method, meta.url, match);
+        const end = performance.now() + match.delay;
         while (performance.now() < end) {
           // Synchronous XHR blocks the main thread too; preserve that behavior for configured delay.
         }
-        completeMockXhr(xhr, meta, rule);
+        completeMockXhr(xhr, meta, responseForRule(match));
         return undefined;
       }
 
       const decide = configLoaded ? Promise.resolve(preparedConfig) : configReady;
+      meta.sent = true;
 
       decide.then((config) => {
-        if (meta.aborted) {
+        if (!isCurrent(xhr, meta)) {
           return;
         }
 
-        const rule = findMockResponse(config, meta);
-        if (!rule) {
+        const match = findMock(config?.rules, meta.method, meta.url);
+        if (!match) {
           meta.delegated = true;
           nativeSend.call(xhr, body);
           return;
         }
 
-        beginMockXhr(xhr, meta, rule);
+        if (match.kind === "script") {
+          void beginScriptXhr(xhr, meta, config!.revision, match, body);
+        } else {
+          beginMockXhr(xhr, meta, match);
+        }
       });
 
       return undefined;
@@ -533,10 +583,12 @@ interface XhrMetadata {
         return nativeAbort.call(this);
       }
 
+      if (meta.script) {
+        finishScriptXhr(this, meta, "abort");
+        return undefined;
+      }
       meta.aborted = true;
-      // Browsers accept null timer IDs as 0 even though the DOM types omit null.
-      (clearTimeout as (id: number | null) => void)(meta.timer);
-      (clearTimeout as (id: number | null) => void)(meta.timeoutTimer);
+      clearXhrTimers(meta);
 
       if (meta.mocked) {
         logMockXhr(meta, "abort");
@@ -551,6 +603,65 @@ interface XhrMetadata {
 
       return undefined;
     };
+
+    function isCurrent(xhr: XMLHttpRequest, meta: XhrMetadata) {
+      return metadata.get(xhr) === meta && !meta.aborted;
+    }
+
+    function clearXhrTimers(meta: XhrMetadata) {
+      if (meta.timer !== null) clearTimeout(meta.timer);
+      if (meta.timeoutTimer !== null) clearTimeout(meta.timeoutTimer);
+      meta.timer = meta.timeoutTimer = null;
+    }
+
+    async function beginScriptXhr(
+      xhr: XMLHttpRequest, meta: XhrMetadata, revision: number, match: Extract<MockMatch, { kind: "script" }>, body: unknown
+    ) {
+      const controller = new AbortController();
+      meta.script = controller;
+      meta.mocked = true;
+      meta.request = beginMockRequest("XHR", meta.method, meta.url, match);
+      xhr.dispatchEvent(new ProgressEvent("loadstart"));
+      if (!isCurrent(xhr, meta) || meta.outcome) return;
+
+      const timeout = Number(xhr.timeout) || 0;
+      if (timeout > 0) {
+        meta.timeoutTimer = setTimeout(() => finishScriptXhr(xhr, meta, "timeout"), timeout);
+      }
+      try {
+        const data = await readXhrRequest(meta.method, meta.url, meta.headers, body, controller.signal);
+        if (!isCurrent(xhr, meta) || meta.outcome) return;
+        const response = await scriptRequests.invoke(revision, data, controller.signal);
+        if (!isCurrent(xhr, meta) || meta.outcome) return;
+        clearXhrTimers(meta);
+        const config = { ...response, statusText: "" };
+        completeMockXhr(xhr, meta, config, response.body);
+      } catch (error) {
+        finishScriptXhr(xhr, meta, "error", error);
+      }
+    }
+
+    function finishScriptXhr(xhr: XMLHttpRequest, meta: XhrMetadata, outcome: "abort" | "error" | "timeout", error?: unknown) {
+      if (!isCurrent(xhr, meta) || meta.outcome) return;
+      clearXhrTimers(meta);
+      meta.script?.abort();
+      const state: XhrMockState = {
+        readyState: 4, status: 0, statusText: "", responseURL: "", text: "",
+        response: null, responseConfig: { body: null, headers: {}, status: 0, statusText: "" }
+      };
+      meta.state = state;
+      installMockProperties(xhr, state);
+      logMockXhr(meta, outcome, undefined, error);
+      xhr.dispatchEvent(new Event("readystatechange"));
+      if (!isCurrent(xhr, meta)) return;
+      xhr.dispatchEvent(new ProgressEvent(outcome));
+      if (!isCurrent(xhr, meta)) return;
+      xhr.dispatchEvent(new ProgressEvent("loadend"));
+      if (outcome === "abort") {
+        meta.aborted = true;
+        state.readyState = 0;
+      }
+    }
 
     function beginMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: PreparedJsonResponse) {
       meta.mocked = true;
@@ -583,29 +694,33 @@ interface XhrMetadata {
         if (meta.aborted) {
           return;
         }
-        completeMockXhr(xhr, meta, rule);
+        completeMockXhr(xhr, meta, responseForRule(rule));
       }, rule.delay);
     }
 
-    function completeMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, rule: PreparedJsonResponse) {
-      if (!meta.state) {
-        meta.state = makeMockState(xhr, meta.url, responseForRule(rule), meta.method);
+    function completeMockXhr(xhr: XMLHttpRequest, meta: XhrMetadata, config: ResponseConfig, scriptText?: string | null) {
+      if (scriptText !== undefined || !meta.state) {
+        meta.state = makeMockState(xhr, meta.url, config, meta.method, scriptText);
         installMockProperties(xhr, meta.state);
-        xhr.dispatchEvent(new Event("loadstart"));
+        if (scriptText === undefined) xhr.dispatchEvent(new Event("loadstart"));
       }
+      if (!isCurrent(xhr, meta)) return;
 
       meta.state.status = meta.state.responseConfig.status;
       meta.state.statusText = meta.state.responseConfig.statusText;
 
       meta.state.readyState = 2;
       xhr.dispatchEvent(new Event("readystatechange"));
+      if (!isCurrent(xhr, meta) || meta.outcome) return;
 
       meta.state.readyState = 3;
       xhr.dispatchEvent(new Event("readystatechange"));
+      if (!isCurrent(xhr, meta) || meta.outcome) return;
 
       meta.state.readyState = 4;
-      logMockXhr(meta, "response");
+      logMockXhr(meta, "response", config);
       xhr.dispatchEvent(new Event("readystatechange"));
+      if (!isCurrent(xhr, meta)) return;
 
       const byteLength = new TextEncoder().encode(meta.state.text).byteLength;
       xhr.dispatchEvent(
@@ -615,30 +730,32 @@ interface XhrMetadata {
           total: byteLength
         })
       );
+      if (!isCurrent(xhr, meta)) return;
       xhr.dispatchEvent(new Event("load"));
-      xhr.dispatchEvent(new Event("loadend"));
+      if (isCurrent(xhr, meta)) xhr.dispatchEvent(new Event("loadend"));
     }
 
-    function logMockXhr(meta: XhrMetadata, outcome: CompletionOutcome) {
+    function logMockXhr(meta: XhrMetadata, outcome: CompletionOutcome, response?: ResponseConfig, error?: unknown) {
       if (meta.outcome) return;
       meta.outcome = outcome;
       // Mock outcome handlers run after beginMockRequest has set the request.
-      logMockRequest(meta.request!, outcome);
+      logMockRequest(meta.request!, outcome, response, error);
     }
 
     function makeMockState(
       xhr: XMLHttpRequest,
       url: string,
       responseConfig: ResponseConfig,
-      method: string
+      method: string,
+      scriptText?: string | null
     ): XhrMockState {
-      const bodyless = method === "HEAD" || [204, 205, 304].includes(responseConfig.status);
-      const text = bodyless ? "" : JSON.stringify(responseConfig.body);
+      const noBody = bodyless(method, responseConfig.status) || scriptText === null;
+      const text = noBody ? "" : (scriptText ?? JSON.stringify(responseConfig.body));
       const responseType = xhr.responseType || "";
       let response: XhrMockState["response"];
 
       if (responseType === "json") {
-        response = bodyless ? null : responseConfig.body;
+        response = noBody ? null : scriptText === undefined ? responseConfig.body : parseXhrJson(text);
       } else if (responseType === "arraybuffer") {
         response = new TextEncoder().encode(text).buffer;
       } else if (responseType === "blob") {
@@ -660,6 +777,14 @@ interface XhrMetadata {
         response,
         responseConfig
       };
+    }
+
+    function parseXhrJson(text: string): JsonValue {
+      try {
+        return JSON.parse(text) as JsonValue;
+      } catch {
+        return null;
+      }
     }
 
     function installMockProperties(xhr: XMLHttpRequest, state: XhrMockState) {

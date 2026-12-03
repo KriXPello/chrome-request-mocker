@@ -6,6 +6,8 @@ import {
   type PreparedScript, type ScriptRule, type ScriptValues
 } from "../config/script-schema";
 import { compilePattern } from "../config/url-pattern";
+import { assertObject, guestError, ownValue, readArray } from "./guest-values";
+import { createScriptHttp } from "./script-http";
 
 export async function prepareScenario(vm: QuickJS, filename: string, source: string, saved: ScriptValues) {
   using module = vm.evalCode(source, filename, EvalFlags.TYPE_MODULE);
@@ -13,7 +15,7 @@ export async function prepareScenario(vm: QuickJS, filename: string, source: str
   const loaded = await vm.resolvePromise(module);
   if ("error" in loaded) {
     using error = loaded.error;
-    throw new Error(moduleError(error));
+    throw new Error(guestError(error, "The script threw while loading."));
   }
   using namespace = loaded.value;
   using exported = namespace.getProp("default");
@@ -37,7 +39,14 @@ export async function prepareScenario(vm: QuickJS, filename: string, source: str
     state: waiting ? "waiting" : "ready",
     rules: waiting ? [] : initialize(vm, init, exported, Object.keys(inputs), values, handlers)
   };
-  return { prepared, vm, handlers, dispose: () => handlers.forEach((handle) => handle.dispose()) };
+  const http = createScriptHttp(vm);
+  return {
+    prepared, vm, handlers, http,
+    dispose() {
+      http.dispose();
+      for (const handle of handlers) handle.dispose();
+    }
+  };
 }
 
 export type ScriptScenario = Awaited<ReturnType<typeof prepareScenario>>;
@@ -129,15 +138,6 @@ function addUniqueId(ids: Set<string>, id: string, path: string) {
   ids.add(id);
 }
 
-function moduleError(error: JSValueHandle) {
-  if (error.isString) return error.toString();
-  if (error.isError && !error.isProxy) {
-    using message = ownValue(error, "message", "module error");
-    if (message?.isString) return message.toString();
-  }
-  return "The script threw while loading.";
-}
-
 type ReadValue<T> = (value: JSValueHandle, path: string) => T;
 
 function readInputDescriptor(value: JSValueHandle, path: string) {
@@ -168,18 +168,6 @@ function readObject(value: JSValueHandle, path: string, readerFor: (field: strin
   return fields;
 }
 
-function readArray<T>(value: JSValueHandle, path: string, read: ReadValue<T>): T[] {
-  if (value.isProxy || !value.isArray) throw new Error(`${path} must be an array.`);
-  const items: T[] = [];
-  const length = value.length;
-  for (let i = 0; i < length; i++) {
-    using item = ownValue(value, String(i), path);
-    if (!item) throw new Error(`${path}[${i}] is missing.`);
-    items.push(read(item, `${path}[${i}]`));
-  }
-  return items;
-}
-
 function readPrimitive(value: JSValueHandle, path: string) {
   if (value.isUndefined) return undefined;
   if (value.isString) return value.toString();
@@ -188,23 +176,8 @@ function readPrimitive(value: JSValueHandle, path: string) {
   throw new Error(`${path} must be a string, number or boolean.`);
 }
 
-function assertObject(value: JSValueHandle, path: string) {
-  if (value.isProxy || value.className !== "Object") throw new Error(`${path} must be an object.`);
-}
-
 function checkFields(value: JSValueHandle, path: string, fields: string[]) {
   for (const field of value.getOwnPropertyNames()) {
     if (!fields.includes(field)) throw new Error(`${path}: unexpected field "${field}".`);
   }
-}
-
-function ownValue(value: JSValueHandle, key: string, path: string) {
-  if (value.isProxy) throw new Error(`${path} must not be a Proxy.`);
-  const property = value.getOwnPropertyDescriptor(key);
-  if (property && !property.value) {
-    property.get?.dispose();
-    property.set?.dispose();
-    throw new Error(`${path}.${key} must be a data property.`);
-  }
-  return property?.value;
 }

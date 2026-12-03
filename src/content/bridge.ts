@@ -1,5 +1,9 @@
-import { BRIDGE_SOURCE, parseBridgeMessage } from "./bridge-messages";
-import type { BackgroundMessage, BridgeMessage, ConfigPayload, RuntimeUpdateMessage } from "../types";
+import { BRIDGE_SOURCE, parseBridgeMessage, type BridgeMessage } from "./bridge-messages";
+import { createScriptBridge } from "./script-bridge";
+import { prepareRules } from "./match-mock";
+import { runtimeConfigSchema } from "../config/runtime-schema";
+import { newCallId } from "../offscreen-runtime/client-protocol";
+import type { BackgroundMessage, ConfigPayload, RuntimeUpdateMessage } from "../types";
 
 type InterceptionStatusRequest = { type: "GET_INTERCEPTION_STATUS" };
 type SendStatusResponse = (response: { installed: boolean }) => void;
@@ -10,14 +14,20 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
   let interceptorReady = false;
   let pendingConfig: { payload: ConfigPayload; revision: number } | null = null;
   let pendingAck: { revision: number; timer: number } | null = null;
+  const scripts = createScriptBridge();
 
   window.addEventListener("message", onInterceptorMessage);
+  window.addEventListener("pagehide", scripts.close);
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) requestConfig();
+  });
 
   chrome.runtime.onMessage.addListener((
     message: RuntimeUpdateMessage | InterceptionStatusRequest | null | undefined,
     sender,
     sendResponse: SendStatusResponse
   ) => {
+    if (sender.id !== chrome.runtime.id || sender.tab) return;
     if (message?.type === "GET_INTERCEPTION_STATUS") {
       queryInterceptor(sendResponse);
       return true;
@@ -46,11 +56,14 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
     } else if (message.type === "CONFIG_APPLIED" && pendingAck && message.revision === pendingAck.revision) {
       clearTimeout(pendingAck.timer);
       pendingAck = null;
+      scripts.markApplied(message.revision);
+    } else if (message.type === "SCRIPT_REQUEST" || message.type === "SCRIPT_CANCEL") {
+      scripts.handle(message);
     }
   }
 
   function queryInterceptor(sendResponse: SendStatusResponse) {
-    const requestId = crypto.randomUUID();
+    const requestId = newCallId();
     const timeout = setTimeout(() => finish(false), 500);
     window.addEventListener("message", onStatus);
     window.postMessage(
@@ -84,6 +97,7 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
         { type: "GET_RUNTIME_CONFIG" }
       );
       if (!payload?.ok) throw new Error(payload?.error || "Could not load runtime config.");
+      payload = { ok: true, config: runtimeConfigSchema.parse(payload.config) };
     } catch (error) {
       console.warn("[Chrome Request Mocker] Runtime config unavailable; mocks disabled.", error);
       payload = { ok: true, config: { rules: [], logging: { mode: "off", includeResponse: false } } };
@@ -98,6 +112,7 @@ type SendStatusResponse = (response: { installed: boolean }) => void;
 
     const { payload, revision } = pendingConfig;
     pendingConfig = null;
+    scripts.useSnapshot(revision, prepareRules(payload.ok ? payload.config.rules : []));
     if (pendingAck) clearTimeout(pendingAck.timer);
     pendingAck = {
       revision,

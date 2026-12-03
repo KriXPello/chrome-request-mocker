@@ -1,6 +1,8 @@
 import { z } from "./schema";
 import { baseResponseSchema, baseRuleSchema, createRuleSchema, matcherFields } from "./rule-schema";
 import type { RuntimeConfig } from "../types";
+import { scriptRefSchema } from "./file-schema";
+import { handlerIdSchema, preparedRuleFields, scriptVariantSchema } from "./script-schema";
 
 // Snapshots are already normalized; validate their transport shape without applying import defaults.
 const conditionsSchema = z.array(
@@ -44,12 +46,15 @@ const valueTemplateSchema = z.object({
   exactTyped: z.boolean()
 });
 
-const ruleFieldsSchema = baseRuleSchema.extend({
-  ...matcherFields,
-  valueTemplates: z.array(valueTemplateSchema).optional(),
-  responseFormatVersion: z.int().nonnegative(),
+const ruleAddressFields = {
   configId: z.string(),
   ruleId: z.string()
+};
+const ruleFieldsSchema = baseRuleSchema.extend({
+  ...matcherFields, ...ruleAddressFields,
+  kind: z.literal("json"),
+  valueTemplates: z.array(valueTemplateSchema).optional(),
+  responseFormatVersion: z.int().nonnegative()
 });
 
 const runtimeRuleSchema = createRuleSchema(ruleFieldsSchema, {
@@ -58,8 +63,17 @@ const runtimeRuleSchema = createRuleSchema(ruleFieldsSchema, {
   conditions: conditionsSchema
 });
 
+const runtimeScriptRuleSchema = preparedRuleFields.extend({
+  ...ruleAddressFields,
+  kind: z.literal("script"),
+  ref: scriptRefSchema,
+  handlerId: handlerIdSchema,
+  variant: scriptVariantSchema.optional()
+});
+export type RuntimeScriptRule = z.output<typeof runtimeScriptRuleSchema>;
+
 export const runtimeConfigSchema = z.object({
-  rules: z.array(runtimeRuleSchema),
+  rules: z.array(z.union([runtimeRuleSchema, runtimeScriptRuleSchema])),
   logging: z.object({
     mode: z.enum(["off", "short", "detailed"]),
     includeResponse: z.boolean()

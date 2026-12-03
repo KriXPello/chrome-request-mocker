@@ -63,8 +63,11 @@ export const scriptRuleFieldsSchema = scriptVariantSchema.extend({
   pattern: z.string().min(1),
   methods: importMethodsSchema
 });
-const handlerIdSchema = z.number().int().nonnegative();
-const preparedRuleFields = scriptRuleFieldsSchema.extend(matcherFields);
+export const handlerIdSchema = z.int().nonnegative();
+export const preparedRuleFields = scriptRuleFieldsSchema.extend({
+  ...matcherFields,
+  methods: z.array(z.string()).optional()
+});
 const scriptRuleSchema = z.union([
   preparedRuleFields.extend({ handlerId: handlerIdSchema }),
   preparedRuleFields.extend({ variants: z.array(scriptVariantSchema.extend({ handlerId: handlerIdSchema })).nonempty() })

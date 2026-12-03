@@ -1,8 +1,9 @@
 import { resolveCapturedValues } from "../config/templates";
 import type { CaptureValues } from "../config/templates";
-import type { Conditions, RuntimeRule } from "../types";
+import type { Conditions, RuntimeJsonRule, RuntimeRule } from "../types";
 
 export type PreparedRule = RuntimeRule & { matcher: RegExp };
+export type PreparedJsonRule = RuntimeJsonRule & { matcher: RegExp };
 export type PathParams = Record<string, string>;
 
 export interface MatchRequest {
@@ -11,8 +12,8 @@ export interface MatchRequest {
   matchingUrl: string;
 }
 
-export interface RuleMatch {
-  rule: PreparedRule;
+export interface JsonRuleMatch {
+  rule: PreparedJsonRule;
   params: PathParams;
   values: CaptureValues;
   requestUrl: string;
@@ -36,8 +37,8 @@ export function urlForMatching(url: string): string {
   }
 }
 
-export function matchRule(rule: PreparedRule, request: MatchRequest): RuleMatch | null {
-  if (rule.methods && !rule.methods.includes(request.method)) return null;
+export function matchPath(rule: PreparedRule, request: MatchRequest): PathParams | null {
+  if (rule.methods && !rule.methods.includes(request.method.toUpperCase())) return null;
   const match = rule.matcher.exec(request.matchingUrl);
   if (!match) return null;
 
@@ -51,9 +52,13 @@ export function matchRule(rule: PreparedRule, request: MatchRequest): RuleMatch 
     }
   }
 
+  return params;
+}
+
+export function matchJsonConditions(rule: PreparedJsonRule, requestUrl: string, params: PathParams): JsonRuleMatch | null {
   const values: CaptureValues = { ...params };
   if (rule.queryMap) {
-    const query = new URL(request.url).searchParams;
+    const query = new URL(requestUrl).searchParams;
     for (const [parameter, name] of Object.entries(rule.queryMap)) {
       const captured = query.getAll(parameter);
       Object.defineProperty(values, name, {
@@ -65,9 +70,9 @@ export function matchRule(rule: PreparedRule, request: MatchRequest): RuleMatch 
 
   const queryTemplates = rule.valueTemplates?.filter((template) => template.path[0] === "query");
   const { query } = resolveCapturedValues({ query: rule.query }, queryTemplates, values);
-  if (!queryMatches(query, request.url)) return null;
+  if (!queryMatches(query, requestUrl)) return null;
 
-  return { rule, params, values, requestUrl: request.url };
+  return { rule, params, values, requestUrl };
 }
 
 export function queryMatches(query: Conditions | undefined, requestUrl: string): boolean {

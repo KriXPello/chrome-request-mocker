@@ -1,5 +1,5 @@
 import { prepareScenario, type ScriptScenario } from "./script-scenario";
-import type { ScriptRef } from "./protocol";
+import type { RuntimeRequest, ScriptRef } from "./protocol";
 import type { ScriptValues } from "../config/script-schema";
 import type { createVmRegistry } from "./vm-registry";
 
@@ -60,6 +60,21 @@ export function createScriptRegistry(vms: ReturnType<typeof createVmRegistry>) {
     return scenarios.get(ref.version)?.scenario;
   }
 
+  function invoke({ ref, ruleId, handlerId, args, requestId }: Extract<RuntimeRequest, { type: "invoke" }>) {
+    const scenario = getActive(ref);
+    const rule = scenario?.prepared.rules.find(({ id }) => id === ruleId);
+    const allowed = rule && ("variants" in rule
+      ? rule.variants.some((variant) => variant.handlerId === handlerId)
+      : rule.handlerId === handlerId);
+    const handler = allowed ? scenario?.handlers[handlerId] : undefined;
+    if (!scenario || !handler) throw new Error("The script HTTP handler is no longer available.");
+    return scenario.http.invoke(requestId, handler, args);
+  }
+
+  function cancel(ref: ScriptRef, callId: string) {
+    getActive(ref)?.http.cancel(callId, new Error("The script HTTP call was cancelled."));
+  }
+
   function disposeAll() {
     for (const { scenario } of scenarios.values()) scenario.dispose();
     scenarios.clear();
@@ -67,5 +82,5 @@ export function createScriptRegistry(vms: ReturnType<typeof createVmRegistry>) {
     vms.disposeAll();
   }
 
-  return { prepare, activate, dispose, prune, getActive, disposeAll, activeRefs: () => [...active.values()] };
+  return { prepare, activate, dispose, prune, getActive, invoke, cancel, disposeAll, activeRefs: () => [...active.values()] };
 }

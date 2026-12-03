@@ -5,6 +5,7 @@ export const httpTokenSchema = z.string().regex(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 export const importMethodsSchema = z.array(httpTokenSchema).nonempty()
   .transform((methods) => [...new Set(methods.map((method) => method.toUpperCase()))]).optional();
 export const matcherFields = { matcherSource: z.string(), patternParams: z.array(z.string()) };
+export const httpStatusSchema = z.number().int().min(200).max(599);
 
 const delaySchema = z.union([
   z.number().nonnegative(),
@@ -20,7 +21,7 @@ export const baseResponseSchema = z.object({
   body: z.json({
     error: (issue) => issue.input === undefined ? "body is required" : undefined
   }),
-  status: z.number().int().min(200).max(599),
+  status: httpStatusSchema,
   statusText: z.string(),
   headers: z.record(z.string(), z.string()),
   delay: delaySchema.optional()

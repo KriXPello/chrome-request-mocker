@@ -1,11 +1,13 @@
 import { z } from "../config/schema";
 import { folderRevisionSchema, scriptFilenameSchema, scriptRefSchema } from "../config/file-schema";
 import { preparedScriptSchema, scriptValuesSchema } from "../config/script-schema";
+import { scriptResponseSchema } from "../config/script-http";
+import { invocationFields } from "./client-protocol";
+export type { ScriptRef } from "../config/file-schema";
 
 export const OFFSCREEN_DOCUMENT_PATH = "offscreen-runtime/index.html";
 
 const RUNTIME_TARGET = "quickjs-runtime";
-export type ScriptRef = z.output<typeof scriptRefSchema>;
 const addressSchema = z.object({
   target: z.literal(RUNTIME_TARGET),
   requestId: z.string().min(1)
@@ -15,7 +17,10 @@ const requestSchema = z.discriminatedUnion("type", [
   z.strictObject({ ...addressSchema.shape, type: z.literal("prepare"), ref: scriptRefSchema, source: z.string(), values: scriptValuesSchema }),
   z.strictObject({ ...addressSchema.shape, type: z.literal("activate"), refs: z.array(scriptRefSchema) }),
   z.strictObject({ ...addressSchema.shape, type: z.literal("dispose"), ref: scriptRefSchema }),
-  z.strictObject({ ...addressSchema.shape, type: z.literal("prune"), folderRevision: folderRevisionSchema, filenames: z.array(scriptFilenameSchema) })
+  z.strictObject({ ...addressSchema.shape, type: z.literal("prune"), folderRevision: folderRevisionSchema, filenames: z.array(scriptFilenameSchema) }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("refreshClients") }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("invoke"), ...invocationFields }),
+  z.strictObject({ ...addressSchema.shape, type: z.literal("cancel"), ref: scriptRefSchema, callId: addressSchema.shape.requestId })
 ]);
 
 const replyAddress = { requestId: addressSchema.shape.requestId };
@@ -30,7 +35,7 @@ export const runtimeReplySchema = z.discriminatedUnion("ok", [
   z.strictObject({
     ...replyAddress,
     ok: z.literal(true),
-    result: z.union([statusSchema, preparedSchema, z.null()])
+    result: z.union([statusSchema, preparedSchema, scriptResponseSchema.extend({ type: z.literal("response") }), z.null()])
   }),
   failureSchema
 ]);
@@ -64,6 +69,7 @@ export function isReplyTo(reply: RuntimeReply, request: RuntimeRequest): boolean
   if (!reply.ok) return true;
   if (request.type === "status") return reply.result?.type === "status";
   if (request.type === "prepare") return reply.result?.type === "prepared";
+  if (request.type === "invoke") return reply.result?.type === "response";
   return reply.result === null;
 }
 
