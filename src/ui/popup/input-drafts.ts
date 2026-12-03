@@ -1,11 +1,11 @@
 import { datetimeInputAsRaw, isValidRelativeDatetimeInput } from "../../config/datetime";
 import type { Config, InputDescriptor, InputDescriptors, InputValue, InputValues } from "../../types";
 
-const INPUT_DRAFT_PREFIX = "config-input-draft:";
+const INPUT_DRAFT_PREFIX = "file-input-draft:";
 export type RawInputValues = Record<string, string>;
 
-export function readInputDraft(config: Config, savedValues: InputValues): RawInputValues | null {
-  const key = inputDraftKey(config.id);
+export function readInputDraft(storageKey: string, config: Config, savedValues: InputValues): RawInputValues | null {
+  const key = inputDraftKey(storageKey);
   let record: unknown;
   try {
     const json = localStorage.getItem(key);
@@ -48,13 +48,13 @@ export function readInputDraft(config: Config, savedValues: InputValues): RawInp
 }
 
 export function storeInputDraft(
-  configId: string,
+  storageKey: string,
   inputs: InputDescriptors,
   savedValues: InputValues,
   rawValues: RawInputValues
 ) {
   if (!inputDraftDiffers(inputs, savedValues, rawValues)) {
-    clearInputDraft(configId);
+    clearInputDraft(storageKey);
     return false;
   }
   const fields = Object.entries(inputs).map(([id, descriptor]) => ({
@@ -62,7 +62,7 @@ export function storeInputDraft(
     type: descriptor.type,
     raw: rawValues[id]
   }));
-  localStorage.setItem(inputDraftKey(configId), JSON.stringify({ fields }));
+  localStorage.setItem(inputDraftKey(storageKey), JSON.stringify({ fields }));
   return true;
 }
 
@@ -86,19 +86,20 @@ export function storedInputAsRaw(descriptor: InputDescriptor, value: InputValue 
   return typeof value === "string" ? value : "";
 }
 
-export function clearInputDraft(configId: string) {
-  localStorage.removeItem(inputDraftKey(configId));
+export function clearInputDraft(storageKey: string) {
+  localStorage.removeItem(inputDraftKey(storageKey));
 }
 
-export function cleanupInputDrafts(configIds: ReadonlySet<string>) {
+export function cleanupInputDrafts(storageKeys: ReadonlySet<string>) {
   for (let index = localStorage.length - 1; index >= 0; index -= 1) {
     const key = localStorage.key(index);
-    if (key?.startsWith(INPUT_DRAFT_PREFIX) && !configIds.has(key.slice(INPUT_DRAFT_PREFIX.length))) {
+    if (key && (key.startsWith("config-input-draft:") ||
+      (key.startsWith(INPUT_DRAFT_PREFIX) && !storageKeys.has(key.slice(INPUT_DRAFT_PREFIX.length))))) {
       localStorage.removeItem(key);
     }
   }
 }
 
-function inputDraftKey(configId: string) {
-  return `${INPUT_DRAFT_PREFIX}${configId}`;
+function inputDraftKey(storageKey: string) {
+  return `${INPUT_DRAFT_PREFIX}${storageKey}`;
 }

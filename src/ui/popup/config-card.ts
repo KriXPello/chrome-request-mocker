@@ -1,14 +1,17 @@
 import { inputReadiness } from "../../config/inputs";
 import { isValidRelativeDatetimeInput } from "../../config/datetime";
-import type { InputValues, StoredConfig, StoredRule } from "../../types";
+import type { FileImportError, InputValues, StoredConfig, StoredRule } from "../../types";
 import { createInputEditor, collectRawInputValues, type InputControls } from "./input-editor";
 import { storeInputDraft, type RawInputValues } from "./input-drafts";
+import { createOpenIcon } from "./open-icon";
 import { createRuleRow } from "./rule-row";
-import { formatDate } from "./format-date";
 
-export const COLLAPSED_CONFIG_PREFIX = "collapsed-config:";
+export const COLLAPSED_CONFIG_PREFIX = "collapsed-file:";
 
 interface ConfigCardOptions {
+  storageKey: string;
+  fileDetailsUrl: string;
+  importError: FileImportError | null;
   syncInProgress: boolean;
   editingConfigId: string | null;
   onCollapseChange: () => void;
@@ -29,16 +32,15 @@ export function createConfigCard(
   draftValues: RawInputValues | null = null,
   options: ConfigCardOptions
 ) {
-  const { syncInProgress, editingConfigId, onCollapseChange, onToggle, onEditInputs,
-    onCancelInputs, onSaveInputs, onResetTime, onToggleRule, onSelectResponse, onViewResponse, onError } = options;
-  const oldSnapshot = (config.formatVersion ?? 0) < 3;
+  const { storageKey, fileDetailsUrl, importError, syncInProgress, editingConfigId, onCollapseChange, onToggle,
+    onEditInputs, onCancelInputs, onSaveInputs, onResetTime, onToggleRule, onSelectResponse, onViewResponse, onError } = options;
   const readiness = inputReadiness(config.inputs, values);
   const inputsMissing = readiness.missing > 0;
   const wrapper = document.createElement("details");
   wrapper.className = "config";
-  wrapper.dataset.configId = config.id;
+  wrapper.dataset.storageKey = storageKey;
   wrapper.dataset.inputsMissing = String(inputsMissing);
-  const collapsedKey = `${COLLAPSED_CONFIG_PREFIX}${config.id}`;
+  const collapsedKey = `${COLLAPSED_CONFIG_PREFIX}${storageKey}`;
   wrapper.open = localStorage.getItem(collapsedKey) !== "true";
   const summary = document.createElement("summary");
   summary.addEventListener("click", (event) => {
@@ -56,15 +58,13 @@ export function createConfigCard(
   checkbox.type = "checkbox";
   checkbox.className = "config-toggle";
   checkbox.checked = config.enabled && !inputsMissing;
-  checkbox.disabled = syncInProgress || oldSnapshot || inputsMissing;
+  checkbox.disabled = syncInProgress || inputsMissing;
   if (inputsMissing) {
     checkbox.title = "Fill in all inputs before enabling this config.";
   }
   checkbox.addEventListener("click", (event) => event.stopPropagation());
   checkbox.addEventListener("change", () => onToggle(checkbox));
-  const title = document.createElement("span");
-  title.textContent = ` ${config.name || config.id}`;
-  summary.append(checkbox, title);
+  summary.append(checkbox, createConfigTitle(config.name || config.sourceFile));
   const actions = document.createElement("span");
   actions.className = "config-header-actions";
   let editorControls: InputControls;
@@ -121,23 +121,16 @@ export function createConfigCard(
     }
     actions.append(editButton);
   }
-  actions.addEventListener("click", (event) => {
-    if (event.target instanceof Element && event.target.closest("button")) event.stopPropagation();
-  });
+  actions.append(createOpenFileButton(config.sourceFile, fileDetailsUrl, onError));
   summary.append(actions);
+  if (importError) summary.append(createImportWarning("Update failed. The previous version is used when enabled."));
   wrapper.append(summary);
-  if (oldSnapshot) {
-    const warning = document.createElement("div");
-    warning.className = "snapshot-warning";
-    warning.textContent = "Outdated snapshot — Sync required";
-    wrapper.append(warning);
-  }
   if (editingConfigId === config.id) {
     const inputs = config.inputs!;
     const draftIndicator = summary.querySelector<HTMLElement>(".input-draft-indicator")!;
     const editor = createInputEditor(inputs, values, draftValues, (controls) => {
       try {
-        const hasDraft = storeInputDraft(config.id, inputs, values, collectRawInputValues(inputs, controls));
+        const hasDraft = storeInputDraft(storageKey, inputs, values, collectRawInputValues(inputs, controls));
         draftIndicator.hidden = !hasDraft;
         draftIndicator.textContent = "Unsaved";
         draftIndicator.classList.remove("error");
@@ -152,15 +145,10 @@ export function createConfigCard(
     wrapper.append(editor.element);
     return wrapper;
   }
-  const source = document.createElement("div");
-  source.className = "source";
-  source.textContent = `${config.sourceFile} · Modified: ${formatDate(config.fileLastModified)}`;
-  wrapper.append(source);
   const rules = document.createElement("div");
   rules.className = "rules";
   for (const rule of config.rules) {
     rules.append(createRuleRow(rule, {
-      oldSnapshot,
       syncInProgress,
       formatVersion: config.formatVersion,
       onToggle: (checkbox) => onToggleRule(rule, checkbox),
@@ -170,6 +158,47 @@ export function createConfigCard(
   }
   wrapper.append(rules);
   return wrapper;
+}
+
+export function createInvalidFileCard(filename: string, fileDetailsUrl: string, onError: (error: unknown) => void) {
+  const card = document.createElement("article");
+  card.className = "config config-invalid-file";
+  card.append(
+    createConfigTitle(filename),
+    createOpenFileButton(filename, fileDetailsUrl, onError),
+    createImportWarning("Import failed. No previous version is available.")
+  );
+  return card;
+}
+
+function createConfigTitle(text: string) {
+  const title = document.createElement("span");
+  title.className = "config-title";
+  title.textContent = text;
+  title.title = text;
+  return title;
+}
+
+function createOpenFileButton(filename: string, fileDetailsUrl: string, onError: (error: unknown) => void) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "open-file-button";
+  button.title = `Open file: ${filename}`;
+  button.setAttribute("aria-label", button.title);
+  button.append(createOpenIcon());
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    chrome.tabs.create({ url: fileDetailsUrl }).catch(onError);
+  });
+  return button;
+}
+
+function createImportWarning(text: string) {
+  const warning = document.createElement("span");
+  warning.className = "import-warning";
+  warning.textContent = text;
+  return warning;
 }
 
 function makeEditorAction(text: string, action: () => void, syncInProgress: boolean) {

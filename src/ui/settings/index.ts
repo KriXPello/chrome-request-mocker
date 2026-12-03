@@ -1,7 +1,8 @@
-import { getDirectoryHandle, saveDirectoryHandle, getConfigsAndSyncMeta, getLoggingSettings, setLoggingSettings } from "../../storage/db";
+import { getDirectoryHandle, saveDirectoryHandle, getSyncMeta, getLoggingSettings, setLoggingSettings } from "../../storage/db";
 import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
-import type { LoggingSettings } from "../../types";
+import type { LoggingSettings, SyncMeta } from "../../types";
 import { notifyRuntimeConfig } from "../runtime-config";
+import { syncMessage } from "../sync-status";
 import { initializeSiteAccess } from "./site-access";
 
 const folderLabel = document.querySelector("#folder")!;
@@ -31,8 +32,10 @@ async function initialize() {
     loggingSelect.value = loggingSettings.mode;
     loggingResponseCheckbox.checked = loggingSettings.includeResponse;
     renderFolder();
-    await renderMeta();
-    if (directoryHandle) setStatus("Folder access is required only to sync configs.", "");
+    const meta = await getSyncMeta();
+    renderMeta(meta);
+    if (meta?.errorCount) setStatus(syncMessage(meta.errorCount), "warning");
+    else if (directoryHandle && meta) setStatus("Folder access is required only to sync configs.", "");
   } catch (error) {
     setStatus(messageOf(error), "error");
   } finally {
@@ -52,9 +55,14 @@ async function chooseFolder() {
       id: "local-mock-configs",
       mode: "read"
     });
+    const changed = await saveDirectoryHandle(handle);
     directoryHandle = handle;
-    await saveDirectoryHandle(handle);
     renderFolder();
+    if (changed) {
+      renderMeta(null);
+      // The old set is gone even if the first sync of the new folder fails.
+      void notifyRuntimeConfig();
+    }
     await performSync(handle);
   } catch (error) {
     if (!(error && typeof error === "object" && "name" in error && error.name === "AbortError")) {
@@ -110,24 +118,25 @@ async function syncFromFolder() {
 
 async function performSync(handle: FileSystemDirectoryHandle) {
   try {
-    await syncConfigsFromDirectory(handle);
+    const meta = await syncConfigsFromDirectory(handle);
     await notifyRuntimeConfig();
-    await renderMeta();
-    setStatus("Synced successfully.", "ok");
+    renderMeta(meta);
+    setStatus(syncMessage(meta.errorCount), meta.errorCount ? "warning" : "ok");
   } catch (error) {
     setStatus(`Sync failed.\n${messageOf(error)}`, "error");
   }
 }
 
-async function renderMeta() {
-  const { meta, configs } = await getConfigsAndSyncMeta();
+function renderMeta(meta: SyncMeta | null) {
   lastSyncLabel.textContent = meta?.lastSyncAt
     ? new Date(meta.lastSyncAt).toLocaleString()
     : "Never";
-  countsLabel.textContent = `${configs.length} configs / ${configs.reduce(
-    (sum, config) => sum + config.rules.length,
-    0
-  )} rules`;
+  if (meta === null && directoryHandle) {
+    countsLabel.textContent = "Sync required. Select Sync from folder to import configs.";
+  } else {
+    const errors = meta?.errorCount ? ` / ${meta.errorCount} ${meta.errorCount === 1 ? "file" : "files"} with errors` : "";
+    countsLabel.textContent = `${meta?.configCount ?? 0} configs / ${meta?.ruleCount ?? 0} rules${errors}`;
+  }
 }
 
 function renderFolder() {
@@ -141,7 +150,7 @@ function setButtonState() {
   loggingResponseCheckbox.disabled = loggingSelect.disabled || loggingSettings?.mode === "off";
 }
 
-function setStatus(text: string, kind: "" | "ok" | "error") {
+function setStatus(text: string, kind: "" | "ok" | "warning" | "error") {
   statusLabel.textContent = text;
   statusLabel.className = kind || "";
 }

@@ -99,7 +99,6 @@ const ruleSchema = createRuleSchema(ruleFieldsSchema, {
 });
 
 export const configSchema = z.object({
-  id: nonEmptyString,
   name: z.string().optional(),
   inputs: inputDescriptorsSchema,
   rules: z.array(ruleSchema)

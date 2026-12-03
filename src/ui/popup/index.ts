@@ -1,12 +1,13 @@
-import { getDirectoryHandle, getConfigsAndSyncMeta, getConfigInputs, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, toggleAllConfigs } from "../../storage/db";
+import { getDirectoryHandle, getFilesAndSyncMeta, getAcceptedConfig, saveConfigInputs, resetConfigTime, setConfigDisplayOrder, setConfigEnabled, setRuleEnabled, setRuleResponseId, toggleAllConfigs } from "../../storage/db";
 import { inputsReady } from "../../config/inputs";
 import { resolveRuntimeRule } from "../../config/runtime-rule";
 import { syncConfigsFromDirectory } from "../../sync/sync-from-directory";
-import type { StoredConfig, StoredRule } from "../../types";
+import type { StoredConfig, StoredFile, StoredRule } from "../../types";
 import { notifyRuntimeConfig } from "../runtime-config";
+import { syncMessage } from "../sync-status";
 import { readInputDraft, cleanupInputDrafts, clearInputDraft } from "./input-drafts";
 import { collectInputValues, type InputControls } from "./input-editor";
-import { createConfigCard, COLLAPSED_CONFIG_PREFIX } from "./config-card";
+import { createConfigCard, createInvalidFileCard, COLLAPSED_CONFIG_PREFIX } from "./config-card";
 import { formatDate } from "./format-date";
 import { initializeSiteAccess } from "./site-access";
 
@@ -27,6 +28,7 @@ let inputSaveInProgress = false;
 let configOrderUpdateInProgress = false;
 let configToggleInProgress = false;
 let displayedConfigIds: string[] = [];
+let displayedFolderRevision = 0;
 let reorderMode = false;
 let renderVersion = 0;
 document.querySelector("#settings")!.addEventListener("click", () => chrome.runtime.openOptionsPage());
@@ -57,61 +59,70 @@ function saveScrollPosition() {
 async function render() {
   const version = ++renderVersion;
   try {
-    const { configs, meta } = await getConfigsAndSyncMeta();
+    const { files, meta, folderRevision, inputsByFile } = await getFilesAndSyncMeta();
     if (version !== renderVersion) return;
+    if (displayedFolderRevision !== folderRevision) editingConfigId = null;
+    displayedFolderRevision = folderRevision;
     let lastSync = "Never";
     if (meta?.lastSyncAt) {
       lastSync = formatDate(meta.lastSyncAt);
     }
     lastSyncElement.textContent = `Last sync: ${lastSync}`;
-    displayedConfigIds = configs.map((config) => config.id);
-    cleanupCollapsedConfigs(new Set(displayedConfigIds));
-    reorderButton.dataset.unavailable = String(configs.length < 2 && !reorderMode);
+    displayedConfigIds = files.map((file) => file.filename);
+    const storageKeyForFile = (filename: string) => `${folderRevision}:${filename}`;
+    const acceptedStorageKeys = new Set(files.flatMap((file) =>
+      file.accepted ? [storageKeyForFile(file.filename)] : []));
+    cleanupCollapsedConfigs(acceptedStorageKeys);
+    cleanupInputDrafts(acceptedStorageKeys);
+    reorderButton.dataset.unavailable = String(files.length < 2 && !reorderMode);
     if (reorderMode) {
-      configsElement.replaceChildren(...configs.map((config, index) =>
-        renderConfigOrderRow(config, index, configs.length)));
+      configsElement.replaceChildren(...files.map((file, index) =>
+        renderConfigOrderRow(file, index, files.length)));
     } else {
-      const values = await Promise.all(configs.map((config) => getConfigInputs(config.id)));
-      if (version !== renderVersion) return;
-      cleanupInputDrafts(new Set(configs.map((config) => config.id)));
-      const drafts = configs.map((config, index) => readInputDraft(config, values[index]));
-      configsElement.replaceChildren(...configs.map((config, index) =>
-        createConfigCard(config, values[index], drafts[index], {
+      configsElement.replaceChildren(...files.map((file) => {
+        const config = getAcceptedConfig(file);
+        const fileDetailsUrl = getFileDetailsUrl(file.filename, folderRevision);
+        if (!config) return createInvalidFileCard(file.filename, fileDetailsUrl, showError);
+        const storageKey = storageKeyForFile(file.filename);
+        const values = inputsByFile.get(file.filename) ?? {};
+        return createConfigCard(config, values, readInputDraft(storageKey, config, values), {
+          storageKey,
+          fileDetailsUrl,
+          importError: file.latest.error,
           syncInProgress,
           editingConfigId,
           onCollapseChange: setInteractionState,
-          onToggle: (checkbox) => updateConfig(config, checkbox),
+          onToggle: (checkbox) => updateConfig(config, checkbox, folderRevision),
           onEditInputs: () => {
             if (editingConfigId !== null) return;
             editingConfigId = config.id;
             render();
           },
           onCancelInputs: () => {
-            clearInputDraft(config.id);
+            clearInputDraft(storageKey);
             editingConfigId = null;
             render();
           },
-          onSaveInputs: (controls, inputsMissing) => commitInputDraft(config, controls, inputsMissing),
-          onResetTime: () => resetTime(config),
-          onToggleRule: (rule, checkbox) => updateRule(config, rule, checkbox),
-          onSelectResponse: (rule, select) => updateResponse(config, rule, select),
+          onSaveInputs: (controls, inputsMissing) => commitInputDraft(config, storageKey, controls, inputsMissing, folderRevision),
+          onResetTime: () => resetTime(config, folderRevision),
+          onToggleRule: (rule, checkbox) => updateRule(config, rule, checkbox, folderRevision),
+          onSelectResponse: (rule, select) => updateResponse(config, rule, select, folderRevision),
           onViewResponse: (rule, responseId) => openResponseViewer(config, rule, responseId),
           onError: showError
-        })));
+        });
+      }));
     }
     setInteractionState();
-    const hasOldSnapshot = configs.some((config) => (config.formatVersion ?? 0) < 3);
-    if (hasOldSnapshot) {
-      setSyncStatus("This snapshot is outdated. Sync the configuration to use it.", "error");
+    if (!syncInProgress && meta?.errorCount && syncStatusElement.hidden) {
+      setSyncStatus(syncMessage(meta.errorCount), "warning");
     }
-    const ruleCount = configs.reduce((count, config) => count + config.rules.length, 0);
-    statusElement.textContent = `${configs.length} config${configs.length === 1 ? "" : "s"} / ${ruleCount} rule${ruleCount === 1 ? "" : "s"}`;
-    if (!configs.length) {
-      if (directoryHandle) {
-        statusElement.textContent = "No configs yet. Click Sync to import them.";
-      } else {
-        statusElement.textContent = "No configs yet. Open Settings to choose a folder.";
-      }
+    const configCount = meta?.configCount ?? 0;
+    const ruleCount = meta?.ruleCount ?? 0;
+    statusElement.textContent = `${configCount} config${configCount === 1 ? "" : "s"} / ${ruleCount} rule${ruleCount === 1 ? "" : "s"}`;
+    if (!files.length) {
+      statusElement.textContent = !directoryHandle
+        ? "No configs yet. Open Settings to choose a folder."
+        : meta ? "No JSON files found in the selected folder." : "Sync required. Click Sync to import configs.";
     }
   } catch (error) {
     statusElement.textContent = error instanceof Error ? error.message : String(error);
@@ -126,10 +137,10 @@ async function syncFromFolder() {
   setInteractionState();
   setSyncStatus("Syncing configs…", "progress");
   try {
-    await syncConfigsFromDirectory(directoryHandle);
+    const meta = await syncConfigsFromDirectory(directoryHandle);
     await notifyRuntimeConfig();
     await render();
-    setSyncStatus("Synced successfully. Changes apply to open pages.", "success");
+    setSyncStatus(syncMessage(meta.errorCount), meta.errorCount ? "warning" : "success");
   } catch (error) {
     setSyncStatus(`Sync failed.\n${error instanceof Error ? error.message : String(error)}`, "error");
   } finally {
@@ -148,9 +159,8 @@ function setInteractionState() {
     toggleAllButton.disabled = true;
     collapseAllButton.disabled = true;
   } else {
-    const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>(".config")];
-    const readyConfigs = configs.filter((element) => element.dataset.inputsMissing === "false"
-      && !element.querySelector(".snapshot-warning"));
+    const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>("details.config")];
+    const readyConfigs = configs.filter((element) => element.dataset.inputsMissing === "false");
     const anyEnabled = readyConfigs.some((element) => element.querySelector<HTMLInputElement>(".config-toggle")!.checked);
     toggleAllButton.textContent = anyEnabled ? "Disable all" : "Enable all";
     toggleAllButton.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress
@@ -160,21 +170,25 @@ function setInteractionState() {
       || configOrderUpdateInProgress || editingConfigId !== null || configs.length === 0;
   }
   configsElement.querySelectorAll<HTMLElement>(".config").forEach((configElement) => {
-    const oldSnapshot = configElement.querySelector(".snapshot-warning") !== null;
     const inputsMissing = configElement.dataset.inputsMissing === "true";
     const editor = configElement.querySelector(".input-editor");
     configElement.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select").forEach((control) => {
-      control.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || oldSnapshot
+      control.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress
         || (inputsMissing && control.classList.contains("config-toggle"))
         || (editingConfigId !== null && !editor?.contains(control));
     });
     configElement.querySelectorAll("button").forEach((button) => {
-      if (button.matches(".rule-view-button, .route-response-button")) return;
-      button.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || oldSnapshot
+      if (button.matches(".rule-view-button, .route-response-button, .open-file-button")) return;
+      button.disabled = syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress
         || button.dataset.unavailable === "true"
         || (editingConfigId !== null && !editor);
     });
   });
+}
+
+function getFileDetailsUrl(filename: string, folderRevision: number) {
+  const selection = new URLSearchParams({ filename, folder: String(folderRevision) });
+  return `${chrome.runtime.getURL("ui/file/index.html")}#${selection}`;
 }
 
 async function openResponseViewer(config: StoredConfig, rule: StoredRule, responseId = rule.selectedResponseId) {
@@ -187,19 +201,26 @@ async function openResponseViewer(config: StoredConfig, rule: StoredRule, respon
   }
 }
 
-function renderConfigOrderRow(config: StoredConfig, index: number, configCount: number) {
+function renderConfigOrderRow(file: StoredFile, index: number, fileCount: number) {
   const row = document.createElement("div");
   row.className = "config config-order-row";
   const title = document.createElement("span");
   title.className = "config-order-title";
-  title.textContent = config.name || config.id;
+  title.textContent = file.filename;
   const actions = document.createElement("span");
   actions.className = "config-header-actions";
-  actions.append(makeOrderAction("↑", `Move ${config.name || config.id} up`, index === 0,
-    () => moveConfig(config.id, -1)));
-  actions.append(makeOrderAction("↓", `Move ${config.name || config.id} down`, index === configCount - 1,
-    () => moveConfig(config.id, 1)));
-  row.append(title, actions);
+  actions.append(makeOrderAction("↑", `Move ${file.filename} up`, index === 0,
+    () => moveConfig(file.filename, -1)));
+  actions.append(makeOrderAction("↓", `Move ${file.filename} down`, index === fileCount - 1,
+    () => moveConfig(file.filename, 1)));
+  row.append(title);
+  if (file.latest.error) {
+    const warning = document.createElement("span");
+    warning.className = "import-warning";
+    warning.textContent = "Import error";
+    row.append(warning);
+  }
+  row.append(actions);
   return row;
 }
 
@@ -214,10 +235,10 @@ function toggleReorderMode() {
 
 function toggleCollapsedConfigs() {
   if (collapseAllButton.disabled) return;
-  const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>(".config")];
+  const configs = [...configsElement.querySelectorAll<HTMLDetailsElement>("details.config")];
   const expand = !configs.some((element) => element.open);
   for (const element of configs) {
-    const key = `${COLLAPSED_CONFIG_PREFIX}${element.dataset.configId}`;
+    const key = `${COLLAPSED_CONFIG_PREFIX}${element.dataset.storageKey}`;
     element.open = expand;
     if (expand) {
       localStorage.removeItem(key);
@@ -233,7 +254,7 @@ async function toggleConfigs() {
   configToggleInProgress = true;
   setInteractionState();
   try {
-    await toggleAllConfigs();
+    await toggleAllConfigs(displayedFolderRevision);
     await notifyRuntimeConfig();
     await render();
   } catch (error) {
@@ -273,7 +294,8 @@ async function moveConfig(configId: string, offset: number) {
   configOrderUpdateInProgress = true;
   setInteractionState();
   try {
-    await setConfigDisplayOrder(nextOrder);
+    await setConfigDisplayOrder(nextOrder, displayedFolderRevision);
+    await notifyRuntimeConfig();
     await render();
   } catch (error) {
     showError(error);
@@ -283,21 +305,22 @@ async function moveConfig(configId: string, offset: number) {
   }
 }
 
-function cleanupCollapsedConfigs(configIds: ReadonlySet<string>) {
+function cleanupCollapsedConfigs(storageKeys: ReadonlySet<string>) {
   for (let index = localStorage.length - 1; index >= 0; index -= 1) {
     const key = localStorage.key(index);
-    if (key?.startsWith(COLLAPSED_CONFIG_PREFIX) && !configIds.has(key.slice(COLLAPSED_CONFIG_PREFIX.length))) {
+    if (key && (key.startsWith("collapsed-config:") ||
+      (key.startsWith(COLLAPSED_CONFIG_PREFIX) && !storageKeys.has(key.slice(COLLAPSED_CONFIG_PREFIX.length))))) {
       localStorage.removeItem(key);
     }
   }
 }
 
-async function resetTime(config: StoredConfig) {
+async function resetTime(config: StoredConfig, folderRevision: number) {
   if (syncInProgress || inputSaveInProgress || configToggleInProgress || configOrderUpdateInProgress || editingConfigId !== null) return;
   inputSaveInProgress = true;
   setInteractionState();
   try {
-    await resetConfigTime(config.id, config.importedAt);
+    await resetConfigTime(config.id, config.importedAt, folderRevision);
     await notifyRuntimeConfig();
     await render();
   } catch (error) {
@@ -308,7 +331,9 @@ async function resetTime(config: StoredConfig) {
   }
 }
 
-async function commitInputDraft(config: StoredConfig, controls: InputControls, wasIncomplete: boolean) {
+async function commitInputDraft(
+  config: StoredConfig, storageKey: string, controls: InputControls, wasIncomplete: boolean, folderRevision: number
+) {
   if (inputSaveInProgress) return;
   inputSaveInProgress = true;
   setInteractionState();
@@ -318,8 +343,8 @@ async function commitInputDraft(config: StoredConfig, controls: InputControls, w
     if (inputsReady(inputs, values)) {
       for (const rule of config.rules) resolveRuntimeRule(rule, inputs, values);
     }
-    await saveConfigInputs(config.id, config.importedAt, inputs, values, wasIncomplete);
-    clearInputDraft(config.id);
+    await saveConfigInputs(config.id, config.importedAt, inputs, values, wasIncomplete, folderRevision);
+    clearInputDraft(storageKey);
     await notifyRuntimeConfig();
     editingConfigId = null;
     await render();
@@ -331,13 +356,13 @@ async function commitInputDraft(config: StoredConfig, controls: InputControls, w
   }
 }
 
-async function updateResponse(config: StoredConfig, rule: StoredRule, select: HTMLSelectElement) {
+async function updateResponse(config: StoredConfig, rule: StoredRule, select: HTMLSelectElement, folderRevision: number) {
   if (syncInProgress) return;
   const previous = rule.selectedResponseId || rule.responses![0].id;
   const selectedResponseId = select.value;
   select.disabled = true;
   try {
-    await setRuleResponseId(config.id, rule.id, selectedResponseId);
+    await setRuleResponseId(config.id, rule.id, selectedResponseId, folderRevision);
     rule.selectedResponseId = selectedResponseId;
     await notifyRuntimeConfig();
   } catch (error) {
@@ -348,13 +373,13 @@ async function updateResponse(config: StoredConfig, rule: StoredRule, select: HT
   }
 }
 
-async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement) {
+async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement, folderRevision: number) {
   if (syncInProgress || configToggleInProgress) return;
   const previous = !checkbox.checked;
   configToggleInProgress = true;
   setInteractionState();
   try {
-    await setConfigEnabled(config.id, checkbox.checked);
+    await setConfigEnabled(config.id, checkbox.checked, folderRevision);
     await notifyRuntimeConfig();
   } catch (error) {
     checkbox.checked = previous;
@@ -365,12 +390,12 @@ async function updateConfig(config: StoredConfig, checkbox: HTMLInputElement) {
   }
 }
 
-async function updateRule(config: StoredConfig, rule: StoredRule, checkbox: HTMLInputElement) {
+async function updateRule(config: StoredConfig, rule: StoredRule, checkbox: HTMLInputElement, folderRevision: number) {
   if (syncInProgress) return;
   const previous = !checkbox.checked;
   checkbox.disabled = true;
   try {
-    await setRuleEnabled(config.id, rule.id, checkbox.checked);
+    await setRuleEnabled(config.id, rule.id, checkbox.checked, folderRevision);
     await notifyRuntimeConfig();
   } catch (error) {
     checkbox.checked = previous;
@@ -384,7 +409,7 @@ function showError(error: unknown) {
   statusElement.textContent = `Could not save setting: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-function setSyncStatus(message: string, kind: "progress" | "success" | "error") {
+function setSyncStatus(message: string, kind: "progress" | "success" | "warning" | "error") {
   syncStatusElement.textContent = message;
   syncStatusElement.className = `sync-status ${kind}`;
   syncStatusElement.hidden = false;

@@ -1,17 +1,16 @@
-import { getConfigsAndSyncMeta, getConfigInputs, getLoggingSettings } from "../storage/db";
+import { getConfigsAndSyncMeta, getLoggingSettings } from "../storage/db";
 import { inputsReady } from "../config/inputs";
 import { resolveRuntimeRule } from "../config/runtime-rule";
 import type { RuntimeConfigResult, RuntimeRule, StoredConfig } from "../types";
 
 export async function loadRuntimeConfig(): Promise<RuntimeConfigResult> {
   try {
-    const [{ configs, meta }, logging] = await Promise.all([getConfigsAndSyncMeta(), getLoggingSettings()]);
-    const candidates = configs.filter((config) => config.enabled && config.formatVersion === 3).sort((a, b) =>
-      a.sourceFile.localeCompare(b.sourceFile));
+    const [{ configs, meta, inputsByFile }, logging] = await Promise.all([getConfigsAndSyncMeta(), getLoggingSettings()]);
+    const candidates = configs.filter((config) => config.enabled && config.formatVersion === 3);
     const active: StoredConfig[] = [];
     const rules: RuntimeRule[] = [];
     for (const config of candidates) {
-      const values = await getConfigInputs(config.id);
+      const values = inputsByFile.get(config.id) ?? {};
       if (!inputsReady(config.inputs, values)) continue;
       active.push(config);
       for (const rule of config.rules) {

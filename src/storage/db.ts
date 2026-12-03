@@ -1,18 +1,25 @@
-import { isValidInputValue, resolveInputDefault } from "../config/inputs";
+import { isValidInputValue } from "../config/inputs";
 import { isValidRelativeDatetimeInput, relativeDatetimeValue } from "../config/datetime";
 import type {
-  ImportedConfig, InputDescriptors, InputValue, InputValues, LoggingSettings, StoredConfig, SyncMeta
+  FileImportResult, ImportedConfig, InputDescriptors, InputValue, InputValues, LoggingSettings,
+  Rule, RuleSettings, StoredConfig, StoredFile, SyncMeta
 } from "../types";
 
 const DB_NAME = "local-mock";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const DIRECTORY_KEY = "config-directory";
+const FOLDER_REVISION_KEY = "folder-revision";
 const LOGGING_MODES: LoggingSettings["mode"][] = ["off", "short", "detailed"];
 
 interface InputRow {
   configId: string;
   inputId: string;
   value: InputValue;
+}
+
+interface FolderRevision {
+  key: typeof FOLDER_REVISION_KEY;
+  value: number;
 }
 
 interface SavedLoggingSettings {
@@ -25,45 +32,47 @@ function openDb(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
-      if (!db.objectStoreNames.contains("handles")) {
-        db.createObjectStore("handles");
-      }
-      if (!db.objectStoreNames.contains("configs")) {
-        db.createObjectStore("configs", { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains("meta")) {
-        db.createObjectStore("meta", { keyPath: "key" });
-      }
+      const tx = request.transaction!;
+      if (!db.objectStoreNames.contains("handles")) db.createObjectStore("handles");
+      if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
       if (!db.objectStoreNames.contains("inputs")) db.createObjectStore("inputs", { keyPath: ["configId", "inputId"] });
+      db.createObjectStore("files", { keyPath: "filename" });
+      // The legacy keys came from JSON content and the old records lack source text.
+      if (db.objectStoreNames.contains("configs")) db.deleteObjectStore("configs");
+      tx.objectStore("inputs").clear();
+      tx.objectStore("meta").delete("sync");
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-function transaction<T>(
+function transaction(
   db: IDBDatabase,
   stores: string[],
-  mode: IDBTransactionMode,
-  action: (tx: IDBTransaction, abort: (error: Error) => void) => T
-): Promise<T> {
+  action: (tx: IDBTransaction, abort: (error: Error) => void) => void
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(stores, mode);
-    let result: T;
-    let abortReason: Error | null = null;
-    const abort = (error: Error) => {
-      abortReason = error;
-      tx.abort();
-    };
+    const tx = db.transaction(stores, "readwrite");
+    let abortReason: Error | undefined;
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(abortReason ?? tx.error ?? new Error("IndexedDB transaction aborted"));
     try {
-      result = action(tx, abort);
+      action(tx, (error) => {
+        abortReason = error;
+        tx.abort();
+      });
     } catch (error) {
+      tx.abort();
       reject(error);
-      return;
     }
-    tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(abortReason || tx.error);
-    tx.onabort = () => reject(abortReason || tx.error || new Error("IndexedDB transaction aborted"));
+  });
+}
+
+function readRequest<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
   });
 }
 
@@ -76,85 +85,192 @@ async function withDb<T>(action: (db: IDBDatabase) => Promise<T>): Promise<T> {
   }
 }
 
-export function saveDirectoryHandle(handle: FileSystemDirectoryHandle) {
-  return withDb((db) => transaction(db, ["handles"], "readwrite", (tx) =>
-    tx.objectStore("handles").put(handle, DIRECTORY_KEY)));
+function folderRevisionRequest(tx: IDBTransaction) {
+  return tx.objectStore("meta").get(FOLDER_REVISION_KEY) as IDBRequest<FolderRevision | undefined>;
 }
 
-export function getDirectoryHandle(): Promise<FileSystemDirectoryHandle | null> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const request = db.transaction("handles", "readonly").objectStore("handles")
-      .get(DIRECTORY_KEY) as IDBRequest<FileSystemDirectoryHandle | undefined>;
-    request.onsuccess = () => resolve(request.result ?? null);
-    request.onerror = () => reject(request.error);
-  }));
+export function getDirectorySelection() {
+  return withDb(async (db) => {
+    const tx = db.transaction(["handles", "meta"]);
+    const [handle, revision] = await Promise.all([
+      readRequest(tx.objectStore("handles").get(DIRECTORY_KEY) as IDBRequest<FileSystemDirectoryHandle | undefined>),
+      readRequest(folderRevisionRequest(tx))
+    ]);
+    return { handle: handle ?? null, revision: revision?.value ?? 0 };
+  });
+}
+
+export async function getDirectoryHandle() {
+  return (await getDirectorySelection()).handle;
+}
+
+export async function saveDirectoryHandle(handle: FileSystemDirectoryHandle) {
+  const previous = await getDirectorySelection();
+  // Compare actual entries, not names. File System API promises must run outside the write transaction.
+  const sameFolder = previous.handle !== null && await previous.handle.isSameEntry(handle);
+  await writeDirectorySelection(handle, !sameFolder, previous.revision);
+  return !sameFolder;
 }
 
 export function clearDirectoryHandle() {
-  return withDb((db) => transaction(db, ["handles"], "readwrite", (tx) =>
-    tx.objectStore("handles").delete(DIRECTORY_KEY)));
+  return writeDirectorySelection(null, true);
+}
+
+function writeDirectorySelection(handle: FileSystemDirectoryHandle | null, reset: boolean, expectedRevision?: number) {
+  return withDb((db) => transaction(db, ["handles", "files", "inputs", "meta"], (tx, abort) => {
+    const request = folderRevisionRequest(tx);
+    request.onsuccess = () => {
+      const revision = request.result?.value ?? 0;
+      if (expectedRevision !== undefined && expectedRevision !== revision) {
+        abort(new Error("The selected folder changed. Choose the folder again."));
+        return;
+      }
+      const handles = tx.objectStore("handles");
+      if (handle) handles.put(handle, DIRECTORY_KEY);
+      else handles.delete(DIRECTORY_KEY);
+      if (reset) {
+        tx.objectStore("files").clear();
+        tx.objectStore("inputs").clear();
+        const meta = tx.objectStore("meta");
+        meta.delete("sync");
+        meta.put({ key: FOLDER_REVISION_KEY, value: revision + 1 } satisfies FolderRevision);
+      }
+    };
+  }));
 }
 
 export function getLoggingSettings(): Promise<LoggingSettings> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const request = db.transaction("meta", "readonly").objectStore("meta")
-      .get("logging") as IDBRequest<SavedLoggingSettings | undefined>;
-    request.onsuccess = () => {
-      const saved = request.result;
-      if (saved?.mode === "detailed-response") {
-        resolve({ mode: "detailed", includeResponse: true });
-        return;
-      }
-      const mode = LOGGING_MODES.find((mode) => mode === saved?.mode) ?? "short";
-      resolve({ mode, includeResponse: saved?.includeResponse === true });
-    };
-    request.onerror = () => reject(request.error);
-  }));
+  return withDb(async (db) => {
+    const saved = await readRequest(
+      db.transaction("meta").objectStore("meta").get("logging") as IDBRequest<SavedLoggingSettings | undefined>
+    );
+    if (saved?.mode === "detailed-response") return { mode: "detailed", includeResponse: true };
+    const mode = LOGGING_MODES.find((mode) => mode === saved?.mode) ?? "short";
+    return { mode, includeResponse: saved?.includeResponse === true };
+  });
 }
 
 export function setLoggingSettings({ mode, includeResponse }: LoggingSettings) {
   if (!LOGGING_MODES.includes(mode)) throw new Error("Invalid request logging mode.");
   if (typeof includeResponse !== "boolean") throw new Error("Invalid response logging setting.");
-  return withDb((db) => transaction(db, ["meta"], "readwrite", (tx) =>
-    tx.objectStore("meta").put({ key: "logging", mode, includeResponse })));
-}
-
-export function getAllConfigs(): Promise<StoredConfig[]> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const request = db.transaction("configs", "readonly").objectStore("configs").getAll() as IDBRequest<StoredConfig[]>;
-    request.onsuccess = () => resolve(request.result || []);
-    request.onerror = () => reject(request.error);
+  return withDb((db) => transaction(db, ["meta"], (tx) => {
+    tx.objectStore("meta").put({ key: "logging", mode, includeResponse });
   }));
 }
 
-export function getConfig(id: string): Promise<StoredConfig | null> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const request = db.transaction("configs", "readonly").objectStore("configs").get(id) as IDBRequest<StoredConfig | undefined>;
-    request.onsuccess = () => resolve(request.result ?? null);
-    request.onerror = () => reject(request.error);
+export function getFile(filename: string, folderRevision: number): Promise<StoredFile | null> {
+  return withDb(async (db) => {
+    const tx = db.transaction(["files", "meta"]);
+    const [file, revision] = await Promise.all([
+      readRequest(tx.objectStore("files").get(filename) as IDBRequest<StoredFile | undefined>),
+      readRequest(folderRevisionRequest(tx))
+    ]);
+    return (revision?.value ?? 0) === folderRevision ? file ?? null : null;
+  });
+}
+
+export function getFilesAndSyncMeta() {
+  return withDb(async (db) => {
+    const tx = db.transaction(["files", "meta", "inputs"]);
+    const [files, meta, revision, inputRows] = await Promise.all([
+      readRequest(tx.objectStore("files").getAll() as IDBRequest<StoredFile[]>),
+      readRequest(syncMetaRequest(tx)),
+      readRequest(folderRevisionRequest(tx)),
+      readRequest(tx.objectStore("inputs").getAll() as IDBRequest<InputRow[]>)
+    ]);
+    files.sort(compareFileOrder);
+    return { files, meta: meta ?? null, folderRevision: revision?.value ?? 0, inputsByFile: groupInputValues(inputRows) };
+  });
+}
+
+export function getSyncMeta() {
+  return withDb(async (db) => (await readRequest(syncMetaRequest(db.transaction("meta")))) ?? null);
+}
+
+function syncMetaRequest(tx: IDBTransaction) {
+  return tx.objectStore("meta").get("sync") as IDBRequest<SyncMeta | undefined>;
+}
+
+function writeCurrentFiles(
+  folderRevision: number,
+  stores: string[],
+  action: (tx: IDBTransaction, abort: (error: Error) => void) => void
+) {
+  return withDb((db) => transaction(db, ["files", "meta", ...stores], (tx, abort) => {
+    const revision = folderRevisionRequest(tx);
+    revision.onsuccess = () => {
+      if ((revision.result?.value ?? 0) !== folderRevision) {
+        abort(new Error("The selected folder changed. Try again with the current folder."));
+        return;
+      }
+      action(tx, abort);
+    };
   }));
 }
 
-export function getConfigInputs(id: string): Promise<InputValues> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const range = IDBKeyRange.bound([id, ""], [id, "\uffff"]);
-    const request = db.transaction("inputs", "readonly").objectStore("inputs").getAll(range) as IDBRequest<InputRow[]>;
-    request.onsuccess = () => resolve(Object.fromEntries(request.result.map(({ inputId, value }) => [inputId, value])));
-    request.onerror = () => reject(request.error);
-  }));
+export async function getConfigsAndSyncMeta() {
+  const { files, meta, inputsByFile } = await getFilesAndSyncMeta();
+  return { configs: files.map(getAcceptedConfig).filter((config) => config !== null), meta, inputsByFile };
+}
+
+export function getAcceptedConfig(file: StoredFile): StoredConfig | null {
+  if (!file.accepted) return null;
+  return {
+    ...file.accepted.config,
+    enabled: file.enabled,
+    displayOrder: file.displayOrder,
+    rules: file.accepted.config.rules.map((rule) => {
+      const settings = file.ruleSettings.get(rule.id);
+      const enabled = settings?.enabled ?? true;
+      if (rule.responses && !rule.routes) {
+        return { ...rule, enabled, selectedResponseId: settings?.selectedResponseId ?? rule.responses[0].id };
+      }
+      return { ...rule, enabled };
+    })
+  };
+}
+
+function groupInputValues(rows: InputRow[]) {
+  const grouped = new Map<string, InputValues>();
+  for (const { configId, inputId, value } of rows) {
+    let values = grouped.get(configId);
+    if (!values) {
+      values = Object.create(null) as InputValues;
+      grouped.set(configId, values);
+    }
+    values[inputId] = value;
+  }
+  return grouped;
+}
+
+function inputRange(configId: string) {
+  return IDBKeyRange.bound([configId, ""], [configId, "\uffff"]);
+}
+
+function sameInputTypes(current: InputDescriptors, expected: InputDescriptors) {
+  const expectedEntries = Object.entries(expected);
+  if (Object.keys(current).length !== expectedEntries.length) return false;
+  return expectedEntries.every(([id, descriptor]) =>
+    Object.hasOwn(current, id) && current[id]?.type === descriptor.type);
+}
+
+function hasAllInputValues(descriptors: InputDescriptors, values: InputValues) {
+  return Object.entries(descriptors).every(([id, descriptor]) =>
+    Object.hasOwn(values, id) && isValidInputValue(descriptor.type, values[id]));
 }
 
 export function saveConfigInputs(
-  configId: string, importedAt: number, descriptors: InputDescriptors, values: InputValues, wasIncomplete: boolean
+  configId: string, importedAt: number, descriptors: InputDescriptors, values: InputValues,
+  wasIncomplete: boolean, folderRevision: number
 ) {
-  return withDb((db) => transaction(db, ["configs", "inputs"], "readwrite", (tx, abort) => {
-    const configRequest = tx.objectStore("configs").get(configId) as IDBRequest<StoredConfig | undefined>;
-    const store = tx.objectStore("inputs");
-    const range = IDBKeyRange.bound([configId, ""], [configId, "\uffff"]);
-    configRequest.onsuccess = () => {
-      const currentConfig = configRequest.result;
-      const currentDescriptors = currentConfig?.inputs || {};
-      if (currentConfig?.importedAt !== importedAt || !sameInputTypes(currentDescriptors, descriptors)) {
+  return writeCurrentFiles(folderRevision, ["inputs"], (tx, abort) => {
+    const files = tx.objectStore("files");
+    const request = files.get(configId) as IDBRequest<StoredFile | undefined>;
+    request.onsuccess = () => {
+      const file = request.result;
+      const config = file?.accepted?.config;
+      const currentDescriptors = config?.inputs ?? {};
+      if (!file || config?.importedAt !== importedAt || !sameInputTypes(currentDescriptors, descriptors)) {
         abort(new Error("The config changed while its inputs were being edited. Reopen Inputs and try again."));
         return;
       }
@@ -165,281 +281,210 @@ export function saveConfigInputs(
           return;
         }
       }
-      store.delete(range);
-      // Every supplied value was validated above before replacing the stored inputs.
-      for (const [inputId, value] of Object.entries(values)) store.put({ configId, inputId, value: value! } satisfies InputRow);
+      replaceInputValues(tx.objectStore("inputs"), configId, values);
       if (wasIncomplete || !hasAllInputValues(currentDescriptors, values)) {
-        currentConfig.enabled = false;
-        tx.objectStore("configs").put(currentConfig);
+        file.enabled = false;
+        files.put(file);
       }
     };
-  }));
+  });
 }
 
-function sameInputTypes(current: InputDescriptors, expected: InputDescriptors) {
-  const currentEntries = Object.entries(current);
-  const expectedEntries = Object.entries(expected);
-  if (currentEntries.length !== expectedEntries.length) return false;
-  return expectedEntries.every(([id, descriptor]) =>
-    Object.hasOwn(current, id) && current[id]?.type === descriptor.type);
-}
-
-function hasAllInputValues(descriptors: InputDescriptors, values: InputValues) {
-  return Object.entries(descriptors).every(([id, descriptor]) =>
-    Object.hasOwn(values, id) && isValidInputValue(descriptor.type, values[id]));
-}
-
-export function resetConfigTime(configId: string, importedAt: number) {
-  return withDb((db) => transaction(db, ["configs", "inputs"], "readwrite", (tx, abort) => {
-    const configRequest = tx.objectStore("configs").get(configId) as IDBRequest<StoredConfig | undefined>;
-    const range = IDBKeyRange.bound([configId, ""], [configId, "\uffff"]);
-    const inputsRequest = tx.objectStore("inputs").getAll(range) as IDBRequest<InputRow[]>;
-    let config: StoredConfig | undefined;
-    let rows: InputRow[];
-    let configReady = false;
-    let rowsReady = false;
-
-    const applyReset = () => {
-      if (!configReady || !rowsReady) return;
+export function resetConfigTime(configId: string, importedAt: number, folderRevision: number) {
+  return writeCurrentFiles(folderRevision, ["inputs"], (tx, abort) => {
+    const request = tx.objectStore("files").get(configId) as IDBRequest<StoredFile | undefined>;
+    const inputs = tx.objectStore("inputs");
+    const rows = inputs.getAll(inputRange(configId)) as IDBRequest<InputRow[]>;
+    // The inputs request follows the file request in the same transaction.
+    rows.onsuccess = () => {
+      const config = request.result?.accepted?.config;
       if (!config || config.importedAt !== importedAt) {
         abort(new Error("The config changed or was removed. Reopen it and try resetting its time again."));
         return;
       }
-
       const now = Date.now();
-      for (const row of rows) {
+      for (const row of rows.result) {
         const descriptor = config.inputs?.[row.inputId];
         const value = row.value;
         if (descriptor?.type !== "relative-datetime" || !isValidRelativeDatetimeInput(value)) continue;
-        let resolved: string;
         try {
-          resolved = relativeDatetimeValue(value.offsetSeconds, now);
+          const resolved = relativeDatetimeValue(value.offsetSeconds, now);
+          inputs.put({ ...row, value: { ...value, value: resolved } } satisfies InputRow);
         } catch (error) {
-          abort(new Error(`Input "${row.inputId}": ${(error as Error).message}`));
+          const message = error instanceof Error ? error.message : String(error);
+          abort(new Error(`Input "${row.inputId}": ${message}`));
           return;
         }
-        tx.objectStore("inputs").put({ ...row, value: { ...value, value: resolved } } satisfies InputRow);
       }
     };
-    configRequest.onsuccess = () => { config = configRequest.result; configReady = true; applyReset(); };
-    inputsRequest.onsuccess = () => { rows = inputsRequest.result; rowsReady = true; applyReset(); };
-  }));
-}
-
-export function setConfigEnabled(id: string, enabled: boolean) {
-  return withDb((db) => transaction(db, ["configs"], "readwrite", (tx) => {
-    const store = tx.objectStore("configs");
-    const request = store.get(id) as IDBRequest<StoredConfig | undefined>;
-    request.onsuccess = () => {
-      if (request.result) {
-        request.result.enabled = Boolean(enabled);
-        store.put(request.result);
-      }
-    };
-  }));
-}
-
-export function toggleAllConfigs() {
-  return withDb((db) => transaction(db, ["configs", "inputs"], "readwrite", (tx) => {
-    const configStore = tx.objectStore("configs");
-    const configRequest = configStore.getAll() as IDBRequest<StoredConfig[]>;
-    const inputRequest = tx.objectStore("inputs").getAll() as IDBRequest<InputRow[]>;
-    let configs: StoredConfig[] | undefined;
-    let inputRows: InputRow[] | undefined;
-    const applyToggle = () => {
-      if (!configs || !inputRows) return;
-      const valuesByConfig = new Map<string, InputValues>();
-      for (const { configId, inputId, value } of inputRows) {
-        let values = valuesByConfig.get(configId);
-        if (!values) {
-          values = Object.create(null) as InputValues;
-          valuesByConfig.set(configId, values);
-        }
-        values[inputId] = value;
-      }
-      const eligibleIds = new Set(configs.filter((config) =>
-        config.formatVersion === 3 && hasAllInputValues(config.inputs || {}, valuesByConfig.get(config.id) || {}))
-        .map((config) => config.id));
-      const enable = !configs.some((config) => config.enabled && eligibleIds.has(config.id));
-      for (const config of configs) {
-        config.enabled = enable && eligibleIds.has(config.id);
-        configStore.put(config);
-      }
-    };
-    configRequest.onsuccess = () => { configs = configRequest.result; applyToggle(); };
-    inputRequest.onsuccess = () => { inputRows = inputRequest.result; applyToggle(); };
-  }));
-}
-
-export function setConfigDisplayOrder(configIds: string[]) {
-  return withDb((db) => transaction(db, ["configs"], "readwrite", (tx, abort) => {
-    const store = tx.objectStore("configs");
-    const request = store.getAll() as IDBRequest<StoredConfig[]>;
-    request.onsuccess = () => {
-      const configs = request.result || [];
-      const requestedIds = new Set(configIds);
-      const hasEveryConfig = configs.length === configIds.length
-        && requestedIds.size === configIds.length
-        && configs.every((config) => requestedIds.has(config.id));
-      if (!hasEveryConfig) {
-        abort(new Error("The config list changed while it was being reordered. Try again."));
-        return;
-      }
-      const configsById = new Map(configs.map((config) => [config.id, config]));
-      configIds.forEach((id, displayOrder) => {
-        const config = configsById.get(id)!; // Every requested ID was checked above.
-        config.displayOrder = displayOrder;
-        store.put(config);
-      });
-    };
-  }));
-}
-
-export function setRuleEnabled(configId: string, ruleId: string, enabled: boolean) {
-  return withDb((db) => transaction(db, ["configs"], "readwrite", (tx) => {
-    const store = tx.objectStore("configs");
-    const request = store.get(configId) as IDBRequest<StoredConfig | undefined>;
-    request.onsuccess = () => {
-      const config = request.result;
-      const rule = config?.rules?.find((item) => item.id === ruleId);
-      if (rule) {
-        rule.enabled = Boolean(enabled);
-        store.put(config);
-      }
-    };
-  }));
-}
-
-export function setRuleResponseId(configId: string, ruleId: string, selectedResponseId: string) {
-  return withDb((db) => transaction(db, ["configs"], "readwrite", (tx) => {
-    const store = tx.objectStore("configs");
-    const request = store.get(configId) as IDBRequest<StoredConfig | undefined>;
-    request.onsuccess = () => {
-      const config = request.result;
-      const rule = config?.rules?.find((item) => item.id === ruleId);
-      if (rule && Array.isArray(rule.responses) && rule.responses.some((response) => response.id === selectedResponseId)) {
-        rule.selectedResponseId = selectedResponseId;
-        store.put(config);
-      }
-    };
-  }));
-}
-
-export function getSyncMeta(): Promise<SyncMeta | null> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const request = db.transaction("meta", "readonly").objectStore("meta").get("sync") as IDBRequest<SyncMeta | undefined>;
-    request.onsuccess = () => resolve(request.result ?? null);
-    request.onerror = () => reject(request.error);
-  }));
-}
-
-export function getConfigsAndSyncMeta(): Promise<{ configs: StoredConfig[]; meta: SyncMeta | null }> {
-  return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(["configs", "meta"], "readonly");
-    const configsRequest = tx.objectStore("configs").getAll() as IDBRequest<StoredConfig[]>;
-    const metaRequest = tx.objectStore("meta").get("sync") as IDBRequest<SyncMeta | undefined>;
-    let configs: StoredConfig[];
-    let meta: SyncMeta | null;
-    configsRequest.onsuccess = () => { configs = sortConfigsForDisplay(configsRequest.result || []); };
-    metaRequest.onsuccess = () => { meta = metaRequest.result ?? null; };
-    tx.oncomplete = () => resolve({ configs, meta });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
-  }));
-}
-
-export function replaceConfigsAfterSync(configs: ImportedConfig[], meta: SyncMeta) {
-  return withDb((db) => transaction(db, ["configs", "meta", "inputs"], "readwrite", (tx, abort) => {
-    const configsStore = tx.objectStore("configs");
-    const metaStore = tx.objectStore("meta");
-    const inputStore = tx.objectStore("inputs");
-    const oldRequest = configsStore.getAll() as IDBRequest<StoredConfig[]>;
-    const storedInputs = inputStore.getAll() as IDBRequest<InputRow[]>;
-    let oldConfigs: StoredConfig[] | undefined;
-    let inputRows: InputRow[] | undefined;
-    const applyReplacement = () => {
-      if (!oldConfigs || !inputRows) return;
-      const old = new Map(oldConfigs.map((config) => [config.id, config]));
-      const previousDisplayOrder = new Map(sortConfigsForDisplay(oldConfigs)
-        .map((config, index) => [config.id, index]));
-      const configsInDisplayOrder = [...configs].sort((left, right) => {
-        const leftOrder = previousDisplayOrder.get(left.id);
-        const rightOrder = previousDisplayOrder.get(right.id);
-        if (leftOrder !== undefined && rightOrder !== undefined) return leftOrder - rightOrder;
-        if (leftOrder !== undefined) return -1;
-        if (rightOrder !== undefined) return 1;
-        return compareConfigSource(left, right);
-      });
-      const storedValues = new Map(inputRows.map((item) => [`${item.configId}\0${item.inputId}`, item.value]));
-      const retainedInputs = new Set<string>();
-      const defaultsAt = Date.now();
-      configsStore.clear();
-      for (const [displayOrder, config] of configsInDisplayOrder.entries()) {
-        const previous = old.get(config.id);
-        const oldRules = new Map((previous?.rules || []).map((rule) => [rule.id, rule]));
-        const previousInputsComplete = Object.entries(previous?.inputs || {}).every(([inputId, descriptor]) => {
-          const key = `${config.id}\0${inputId}`;
-          return storedValues.has(key) && isValidInputValue(descriptor.type, storedValues.get(key));
-        });
-        const values = Object.create(null) as InputValues;
-        for (const [inputId, descriptor] of Object.entries(config.inputs || {})) {
-          const previousDescriptor = previous?.inputs?.[inputId];
-          const key = `${config.id}\0${inputId}`;
-          const stored = storedValues.get(key);
-          if (previousDescriptor?.type === descriptor.type && isValidInputValue(descriptor.type, stored)) {
-            values[inputId] = stored;
-            retainedInputs.add(key);
-            continue;
-          }
-          let value: InputValue | undefined;
-          try {
-            value = resolveInputDefault(descriptor, defaultsAt);
-          } catch (error) {
-            abort(new Error(`Input "${inputId}": ${(error as Error).message}`));
-            return;
-          }
-          if (value !== undefined) {
-            values[inputId] = value;
-            retainedInputs.add(key);
-            inputStore.put({ configId: config.id, inputId, value } satisfies InputRow);
-          }
-        }
-        const inputsComplete = hasAllInputValues(config.inputs || {}, values);
-        const enabled = Boolean(previous?.enabled) && previousInputsComplete && inputsComplete;
-        configsStore.put({ ...config, enabled, displayOrder,
-          rules: config.rules.map((rule) => {
-            const oldRule = oldRules.get(rule.id);
-            const selectedResponseId = Array.isArray(rule.responses) && oldRule
-              && rule.responses.some((response) => response.id === oldRule.selectedResponseId)
-              ? oldRule.selectedResponseId : (Array.isArray(rule.responses) ? rule.responses[0].id : null);
-            return { ...rule, enabled: oldRule ? Boolean(oldRule.enabled) : true,
-              ...(Array.isArray(rule.responses) && !rule.routes ? { selectedResponseId } : {}) };
-          }) } satisfies StoredConfig);
-      }
-      metaStore.put(meta);
-      for (const item of inputRows) if (!retainedInputs.has(`${item.configId}\0${item.inputId}`)) inputStore.delete([item.configId, item.inputId]);
-    };
-    oldRequest.onsuccess = () => { oldConfigs = oldRequest.result; applyReplacement(); };
-    storedInputs.onsuccess = () => { inputRows = storedInputs.result; applyReplacement(); };
-  }));
-}
-
-function sortConfigsForDisplay(configs: StoredConfig[]) {
-  return [...configs].sort((left, right) => {
-    const leftOrder = left.displayOrder;
-    const rightOrder = right.displayOrder;
-    const leftHasOrder = leftOrder !== undefined && Number.isInteger(leftOrder) && leftOrder >= 0;
-    const rightHasOrder = rightOrder !== undefined && Number.isInteger(rightOrder) && rightOrder >= 0;
-    if (leftHasOrder && rightHasOrder && leftOrder !== rightOrder) {
-      return leftOrder - rightOrder;
-    }
-    if (leftHasOrder !== rightHasOrder) return leftHasOrder ? -1 : 1;
-    return compareConfigSource(left, right);
   });
 }
 
-function compareConfigSource(left: ImportedConfig, right: ImportedConfig) {
-  const bySource = left.sourceFile.localeCompare(right.sourceFile);
-  if (bySource !== 0) return bySource;
-  return left.id.localeCompare(right.id);
+function updateFile(filename: string, folderRevision: number, update: (file: StoredFile, config: ImportedConfig) => boolean) {
+  return writeCurrentFiles(folderRevision, [], (tx) => {
+    const store = tx.objectStore("files");
+    const request = store.get(filename) as IDBRequest<StoredFile | undefined>;
+    request.onsuccess = () => {
+      const file = request.result;
+      if (file?.accepted && update(file, file.accepted.config)) store.put(file);
+    };
+  });
+}
+
+export function setConfigEnabled(filename: string, enabled: boolean, folderRevision: number) {
+  return updateFile(filename, folderRevision, (file) => {
+    file.enabled = enabled;
+    return true;
+  });
+}
+
+export function toggleAllConfigs(folderRevision: number) {
+  return writeCurrentFiles(folderRevision, ["inputs"], (tx) => {
+    const files = tx.objectStore("files");
+    const fileRequest = files.getAll() as IDBRequest<StoredFile[]>;
+    const inputs = tx.objectStore("inputs").getAll() as IDBRequest<InputRow[]>;
+    inputs.onsuccess = () => {
+      const valuesByFile = groupInputValues(inputs.result);
+      const eligible = fileRequest.result.filter((file) => file.accepted !== null &&
+        hasAllInputValues(file.accepted.config.inputs ?? {}, valuesByFile.get(file.filename) ?? {}));
+      const enable = !eligible.some((file) => file.enabled);
+      const eligibleFiles = new Set(eligible);
+      for (const file of fileRequest.result) {
+        const enabled = enable && eligibleFiles.has(file);
+        if (file.enabled === enabled) continue;
+        file.enabled = enabled;
+        files.put(file);
+      }
+    };
+  });
+}
+
+export function setConfigDisplayOrder(filenames: string[], folderRevision: number) {
+  return writeCurrentFiles(folderRevision, [], (tx, abort) => {
+    const store = tx.objectStore("files");
+    const request = store.getAll() as IDBRequest<StoredFile[]>;
+    request.onsuccess = () => {
+      const files = request.result;
+      const positions = new Map(filenames.map((filename, index) => [filename, index]));
+      if (files.length !== filenames.length || positions.size !== filenames.length ||
+        !files.every((file) => positions.has(file.filename))) {
+        abort(new Error("The config list changed while it was being reordered. Try again."));
+        return;
+      }
+      for (const file of files) {
+        file.displayOrder = positions.get(file.filename)!; // Every filename was checked above.
+        store.put(file);
+      }
+    };
+  });
+}
+
+export function setRuleEnabled(filename: string, ruleId: string, enabled: boolean, folderRevision: number) {
+  return updateFile(filename, folderRevision, (file, config) => {
+    if (!config.rules.some((rule) => rule.id === ruleId)) return false;
+    file.ruleSettings.set(ruleId, { ...file.ruleSettings.get(ruleId), enabled });
+    return true;
+  });
+}
+
+export function setRuleResponseId(filename: string, ruleId: string, selectedResponseId: string, folderRevision: number) {
+  return updateFile(filename, folderRevision, (file, config) => {
+    const rule = config.rules.find((rule) => rule.id === ruleId);
+    if (!rule?.responses || rule.routes || !rule.responses.some((response) => response.id === selectedResponseId)) return false;
+    const enabled = file.ruleSettings.get(ruleId)?.enabled ?? true;
+    file.ruleSettings.set(ruleId, { enabled, selectedResponseId });
+    return true;
+  });
+}
+
+export async function replaceFilesAfterSync(
+  imports: FileImportResult[], folderRevision: number, timing: Pick<SyncMeta, "lastSyncAt" | "folderName">
+) {
+  const meta: SyncMeta = { key: "sync", ...timing, configCount: 0, ruleCount: 0, errorCount: 0 };
+  // Protect the new folder even if another extension page selects it mid-sync.
+  await writeCurrentFiles(folderRevision, ["inputs"], (tx) => {
+    const files = tx.objectStore("files");
+    const inputs = tx.objectStore("inputs");
+    const oldFiles = files.getAll() as IDBRequest<StoredFile[]>;
+    const storedInputs = inputs.getAll() as IDBRequest<InputRow[]>;
+    storedInputs.onsuccess = () => {
+      const old = new Map(oldFiles.result.map((file) => [file.filename, file]));
+      const storedValues = groupInputValues(storedInputs.result);
+      const ordered = [...imports].sort((left, right) => {
+        const leftOrder = old.get(left.filename)?.displayOrder ?? Infinity;
+        const rightOrder = old.get(right.filename)?.displayOrder ?? Infinity;
+        return leftOrder === rightOrder ? left.filename.localeCompare(right.filename) : leftOrder - rightOrder;
+      });
+      for (const [displayOrder, item] of ordered.entries()) {
+        const { filename, attempt, accepted } = item;
+        const previous = old.get(filename);
+        old.delete(filename);
+        const file: StoredFile = {
+          filename, latest: attempt, displayOrder,
+          accepted: previous?.accepted ?? null,
+          enabled: previous?.enabled ?? false,
+          ruleSettings: previous?.ruleSettings ?? new Map()
+        };
+        if (accepted) {
+          const oldDescriptors = previous?.accepted?.config.inputs ?? {};
+          const values = storedValues.get(filename) ?? {};
+          const descriptors = accepted.config.inputs ?? {};
+          const nextValues = reconcileInputValues(descriptors, oldDescriptors, values, item.defaultInputs);
+          replaceInputValues(inputs, filename, nextValues);
+          file.accepted = accepted;
+          file.enabled = file.enabled && hasAllInputValues(oldDescriptors, values) && hasAllInputValues(descriptors, nextValues);
+          discardUnavailableResponseSelections(file.ruleSettings, accepted.config.rules);
+        }
+        if (attempt.error) meta.errorCount++;
+        if (file.accepted) {
+          meta.configCount++;
+          meta.ruleCount += file.accepted.config.rules.length;
+        }
+        files.put(file);
+      }
+      for (const filename of old.keys()) {
+        files.delete(filename);
+        inputs.delete(inputRange(filename));
+      }
+      tx.objectStore("meta").put(meta);
+    };
+  });
+  return meta;
+}
+
+function compareFileOrder(left: StoredFile, right: StoredFile) {
+  return left.displayOrder - right.displayOrder || left.filename.localeCompare(right.filename);
+}
+
+function reconcileInputValues(
+  descriptors: InputDescriptors, previous: InputDescriptors, values: InputValues, defaults: InputValues
+) {
+  const next: InputValues = Object.create(null);
+  for (const [id, descriptor] of Object.entries(descriptors)) {
+    const value = values[id];
+    if (previous[id]?.type === descriptor.type && isValidInputValue(descriptor.type, value)) {
+      next[id] = value;
+    } else if (Object.hasOwn(defaults, id)) {
+      next[id] = defaults[id];
+    }
+  }
+  return next;
+}
+
+function replaceInputValues(store: IDBObjectStore, configId: string, values: InputValues) {
+  store.delete(inputRange(configId));
+  for (const [inputId, value] of Object.entries(values)) {
+    if (value !== undefined) store.put({ configId, inputId, value } satisfies InputRow);
+  }
+}
+
+function discardUnavailableResponseSelections(settings: Map<string, RuleSettings>, rules: Rule[]) {
+  // Absent rules keep their settings. For a present rule only a still-available manual variant is retained.
+  for (const rule of rules) {
+    const saved = settings.get(rule.id);
+    if (saved?.selectedResponseId !== undefined && (rule.routes ||
+      !rule.responses?.some((response) => response.id === saved.selectedResponseId))) {
+      delete saved.selectedResponseId;
+    }
+  }
 }

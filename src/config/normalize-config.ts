@@ -48,7 +48,7 @@ export function normalizeConfig(value: unknown, filename: string): Config {
       validateConditionTemplates(route.params, namespace, `${location}.params`);
     });
   });
-  return config;
+  return { ...config, id: filename };
 }
 
 function validateBodyTemplates(value: JsonValue, inputs: TemplateNamespace, location: string): void {

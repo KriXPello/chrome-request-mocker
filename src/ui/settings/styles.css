@@ -121,3 +121,11 @@ input[type="text"] {
 #status.ok {
   color: #2e7d32;
 }
+
+#status.warning {
+  color: #7a4b00;
+}
+
+@media (prefers-color-scheme: dark) {
+  #status.warning { color: #ffd978; }
+}

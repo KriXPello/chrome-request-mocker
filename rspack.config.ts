@@ -57,6 +57,10 @@ const pages = [
   {
     name: "viewer",
     styles: ["method-indicator", "rule-details"]
+  },
+  {
+    name: "file",
+    styles: []
   }
 ];
 

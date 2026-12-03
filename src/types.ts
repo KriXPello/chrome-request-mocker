@@ -58,8 +58,39 @@ export interface ImportedConfig extends Config {
 export type StoredRule = Rule & { enabled: boolean; selectedResponseId?: string | null };
 export interface StoredConfig extends ImportedConfig {
   enabled: boolean;
-  displayOrder?: number;
+  displayOrder: number;
   rules: StoredRule[];
+}
+export interface FileImportError {
+  stage: "read" | "parse" | "validate";
+  message: string;
+}
+export interface FileImportAttempt {
+  attemptedAt: number;
+  fileLastModified: number | null;
+  source: string | null;
+  error: FileImportError | null;
+}
+export interface AcceptedConfig {
+  source: string;
+  config: ImportedConfig;
+}
+export type FileImportResult = {
+  filename: string;
+  attempt: FileImportAttempt;
+} & ({ accepted: AcceptedConfig; defaultInputs: InputValues } | { accepted: null });
+
+export interface RuleSettings {
+  enabled: boolean;
+  selectedResponseId?: string;
+}
+export interface StoredFile {
+  filename: string;
+  latest: FileImportAttempt;
+  accepted: AcceptedConfig | null;
+  enabled: boolean;
+  displayOrder: number;
+  ruleSettings: Map<string, RuleSettings>;
 }
 export interface SyncMeta {
   key: "sync";
@@ -67,6 +98,7 @@ export interface SyncMeta {
   folderName: string;
   configCount: number;
   ruleCount: number;
+  errorCount: number;
 }
 export interface LoggingSettings {
   mode: "off" | "short" | "detailed";

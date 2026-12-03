@@ -1,0 +1,33 @@
+@import "codemirror/lib/codemirror.css";
+
+.CodeMirror {
+  height: 100%;
+  background: Canvas;
+  color: CanvasText;
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.CodeMirror-gutters { background: var(--surface); border-right-color: var(--border); }
+.CodeMirror-linenumber, .CodeMirror-guttermarker { color: var(--muted); }
+.CodeMirror-cursor { border-left-color: CanvasText; }
+.CodeMirror-selected { background: color-mix(in srgb, var(--accent) 32%, transparent) !important; }
+.CodeMirror-focused .CodeMirror-selected { background: color-mix(in srgb, var(--accent) 42%, transparent) !important; }
+.cm-s-default .cm-keyword { color: #9b2393; }
+.cm-s-default .cm-atom { color: #a13c00; }
+.cm-s-default .cm-number { color: #087a45; }
+.cm-s-default .cm-def { color: #165db5; }
+.cm-s-default .cm-string { color: #a13c00; }
+.cm-s-default .cm-variable { color: CanvasText; }
+.cm-s-default .cm-property { color: #165db5; }
+.cm-s-default .cm-operator { color: #7a3e9d; }
+.cm-s-default .cm-bracket { color: CanvasText; }
+.cm-s-default .cm-comment { color: var(--muted); }
+.cm-s-default .cm-meta { color: #8a4d00; }
+
+@media (prefers-color-scheme: dark) {
+  .cm-s-default .cm-keyword { color: #e5a2e2; }
+  .cm-s-default .cm-atom, .cm-s-default .cm-string { color: #ffbd8b; }
+  .cm-s-default .cm-number { color: #81d8a7; }
+  .cm-s-default .cm-def, .cm-s-default .cm-property { color: #91bdff; }
+  .cm-s-default .cm-operator { color: #d5a1f2; }
+  .cm-s-default .cm-meta { color: #f1c27d; }
+}

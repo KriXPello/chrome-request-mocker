@@ -1,0 +1,29 @@
+@import "../controls/code-editor.css";
+
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+  --border: color-mix(in srgb, CanvasText 18%, Canvas);
+  --muted: color-mix(in srgb, CanvasText 68%, Canvas);
+  --surface: color-mix(in srgb, CanvasText 4%, Canvas);
+  --accent: #2563eb;
+}
+
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { display: flex; flex-direction: column; min-height: 100vh; }
+header { padding: 14px 20px; border-bottom: 1px solid var(--border); }
+h1 { margin: 0; font-size: 1.2rem; overflow-wrap: anywhere; }
+h2 { margin: 0 0 8px; font-size: 1rem; }
+#attempt { margin: 4px 0 0; color: var(--muted); font-size: .875rem; }
+#status { margin: 0; padding: 9px 20px; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
+#status.error { color: #a12622; }
+#source { flex: 1; display: flex; flex-direction: column; padding: 18px 20px; }
+#editor { flex: 1; min-height: 240px; position: relative; border: 1px solid var(--border); }
+#editor .CodeMirror { position: absolute; inset: 0; }
+
+@media (prefers-color-scheme: dark) {
+  #status.error { color: #ffaaa5; }
+}
